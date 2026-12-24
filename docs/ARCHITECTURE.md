@@ -1,0 +1,122 @@
+# Architecture — DockChronicle
+
+**Status:** Phase 0 foundation (approved)  
+**Owner:** Principal Architect  
+**Layering:** Strictly layered; each layer depends only on the layers below it.
+
+## 1. Design goals
+
+- **Local-first:** Docker data never leaves the host. No cloud telemetry, no automatic uploads.
+- **Read-oriented:** No container create/delete/start/stop/restart/exec, no image pull/push, no arbitrary Docker API passthrough.
+- **Deterministic:** Every diagnostic finding cites evidence; confidence is categorical, never statistical.
+- **Bounded:** All outputs are capped by lines and bytes.
+- **Testable without Docker:** A `FakeDockerEngine` plus recorded fixtures let the full suite run CI-side with no Docker daemon.
+
+## 2. Layered architecture
+
+```
+┌─────────────────────────────────────────────┐
+│  Layer 7 — CLI (phase 4) / MCP adapter (6)  │  STDIO transport; thin orchestration
+├─────────────────────────────────────────────┤
+│  Layer 6 — MCP adapter                      │  tools/resources/prompts, Zod schemas
+├─────────────────────────────────────────────┤
+│  Layer 5 — Analysis engine                  │  rules, correlation, drift, topology (phase 3)
+├─────────────────────────────────────────────┤
+│  Layer 4 — Local storage (SQLite)           │  opt-in event journal, snapshots (phase 2)
+├─────────────────────────────────────────────┤
+│  Layer 3 — Collectors                       │  env, containers, logs, events, resources
+├─────────────────────────────────────────────┤
+│  Layer 2 — Normalized domain models         │  Zod schemas + TS types (evidence, findings)
+├─────────────────────────────────────────────┤
+│  Layer 1 — Docker Engine adapter            │  dockerode adapter + FakeDockerEngine
+└─────────────────────────────────────────────┘
+```
+
+### Layer 1 — Docker Engine adapter
+
+- `DockerEngine` interface: port the application depends on. Implementations: `DockerodeEngine` (real) and `FakeDockerEngine` (test double).
+- Connects through a configured local endpoint: Unix socket (`/var/run/docker.sock` default) and Windows named pipes (`\\.\pipe\docker_engine`).
+- Explicit TLS config supported where implemented; **never** an unauthenticated remote TCP endpoint.
+- Negotiates API compatibility (server API version) rather than hardcoding one Docker API version.
+- No `child_process` / shell invocation of the Docker CLI. No `docker exec`.
+- All mutating operations are absent from the interface (read-oriented surface only).
+
+### Layer 2 — Normalized domain models
+
+Defined once with Zod v4 schemas (runtime validation) and derived TypeScript types:
+
+- `DockerEnvironment` — daemon version, OS, arch, storage driver, logging driver, security options.
+- `ContainerSummary` — id (truncated), names, image, state, status, created, ports, mounts.
+- `ContainerInspection` — normalized inspect result; env values and secrets redacted.
+- `DockerEvent` — type, action, actor, time, timeNano, attributes (allowlisted fields only).
+- `ResourceSample` — cpu percent, memory usage/limit, timestamp.
+- `RuntimeNode` / `RuntimeEdge` — typed relationship graph.
+- `EnvironmentSnapshot` — normalized, allowlisted configuration snapshot.
+- `EvidenceRecord` — id, source, timestamp, payload (redacted), retention tag.
+- `DiagnosticFinding` — finding_id, rule_id, title, severity, confidence, explanation, observed_facts, evidence_ids, timestamps, affected_entities, alternative_possibilities, recommended_next_steps.
+- `SecurityFinding` — rule, severity, evidence, explanation, remediation.
+- `IncidentReport` — container, timeline, findings, evidence, summary.
+
+### Layer 3 — Collectors
+
+- Environment inventory (`/info`, `/version`).
+- Container metadata (list + inspect).
+- Bounded container logs (capped lines/bytes, redacted, ANSI-stripped).
+- Docker event stream (bounded in-memory buffer for Phase 1; SQLite journal Phase 2).
+- Resource sampling (`/stats`, one-shot CPU/memory).
+- Network and volume relationships (inspect-based topology edges).
+- Environment snapshots (Phase 2).
+
+### Layer 4 — Local storage (SQLite, phase 2)
+
+- `better-sqlite3`. Explicit opt-in recording. Configurable retention and size limits.
+- Persists only allowlisted, normalized event fields. No raw logs, no env values by default.
+- Marks recording gaps on stream disconnect/reconnect. Bounded exponential backoff reconnect.
+- Clear local data deletion method.
+
+### Layer 5 — Analysis engine (phase 3)
+
+Deterministic rules: restart loop, confirmed OOM, suspected memory pressure, health-check failure, repeated abnormal exits, image identity change before failure, unexpected config change, shared network/volume exposure, missing/excessive resource limits.
+
+### Layer 6 — MCP adapter (STDIO)
+
+- `McpServer` over `StdioServerTransport`. No network listener by default.
+- Tools with Zod input schemas, structured output, clear error responses, read-only annotations.
+- No arbitrary API proxy tool.
+
+### Layer 7 — CLI (phase 4)
+
+Reuses Layer 3/5/6 services. Commands: overview, incident, audit, topology, snapshot, diff, watch. No duplicated business logic.
+
+## 3. Directory structure
+
+```
+src/
+  docker/          DockerEngine interface, Dockerode adapter, FakeDockerEngine
+  models/          Zod schemas + TS domain types
+  collectors/      env, container, log, event, resource, topology, snapshot collectors
+  storage/         SQLite journal (phase 2)
+  analysis/        rules, correlation, topology, security auditor (phase 3)
+  mcp/             MCP server, tool definitions, handlers, transport
+  cli/             CLI commands (phase 4)
+  config/          endpoint + security profile configuration
+  __fixtures__/    recorded Docker API fixtures (Docker-free tests)
+tests/
+  unit/            domain rules, redaction, storage, schemas
+  contract/        Docker API normalization (FakeDockerEngine vs fixtures)
+  integration/     gated on explicit DOCKER_HOST; read-only only
+```
+
+## 4. Data flow (read path)
+
+1. MCP tool call → validated by Zod input schema.
+2. Handler → calls a collector via the `DockerEngine` interface.
+3. Collector → Docker Engine API → raw Docker response.
+4. Response → normalized into domain model → redacted/bounded → structured MCP result.
+5. Errors → structured MCP error (never raw daemon internals).
+
+## 5. Security boundaries
+
+- The MCP server is **not** a security boundary for the Docker daemon. A compromised MCP server with daemon socket access has full daemon authority (see docs/SECURITY_MODEL.md, docs/THREAT_MODEL.md).
+- All tool inputs validated with Zod; no passthrough to shell or arbitrary filesystem.
+- Logs, labels, image metadata treated as untrusted; ANSI stripped, credentials redacted, output bounded.
