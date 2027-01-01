@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Raised the minimum supported Node.js to 22.14.0; `better-sqlite3` 13.2.0 crashes (SIGSEGV) on Node 22.12/22.13. Node 23 remains unsupported.
+- Broadened the supported Node.js range to 20.19+ (20.x), 22.12+ (22.x/23.x), and 24+; Node 21 is excluded because rolldown 1.6.0/vitest 5.1.2 cannot install its optional native binding on 21.7.3 via `npm ci`. Tested on 20.19.0, 22.12.0, 22.13.1, 22.14.0, 23.11.1, 24.14.1, and 26.15.1.
+- Downgraded better-sqlite3 from 13.2.0 to 12.11.1 to remove the SIGSEGV on Node 22.12/22.13; 12.11.1 supports the Node 20–26 range and passes the full suite on the tested matrix.
 - Records a `recording_gaps` row instead of silently dropping events with oversized attributes.
 - Demultiplexes Docker log streams on the stream/web path (previously only the Buffer path), accepts web `ReadableStream`s, bounds demux buffering, and flushes incomplete frames on close.
 - Makes log/event stream idle timeouts configurable (`DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`, `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS`) and uses them as engine defaults.

@@ -69,7 +69,7 @@ Defined once with Zod v4 schemas (runtime validation) and derived TypeScript typ
 
 ### Layer 4 — Local storage (SQLite)
 
-- `better-sqlite3` (Node.js 22.14+; 22.12/22.13 crash and are unsupported). Explicit opt-in recording. Configurable retention and size limits. Opt-in strict mode refuses and rolls back writes when pruning/compaction cannot satisfy `maxDbBytes`, and preserves the newest row per table otherwise.
+- `better-sqlite3` 12.11.1 (Node.js 20.19+/22.12+/24+; Node 21 is excluded from the tested matrix due to a rolldown optional-binding install issue). Explicit opt-in recording. Configurable retention and size limits. Opt-in strict mode refuses and rolls back writes when pruning/compaction cannot satisfy `maxDbBytes`, and preserves the newest row per table otherwise.
 - Persists only allowlisted, normalized event fields. No raw logs, no env values by default.
 - Records a gap when a collection is incomplete (timeout/close/error). Reconnects after unexpected stream close/error with capped exponential backoff and a one-second replay overlap, deduplicating replayed events; exhaustion resolves the collection incomplete with reason `reconnect_exhausted` and a reconnect attempt count. `reconnect: false` preserves reject-on-error/incomplete-on-close behavior.
 - Clear local data deletion method.

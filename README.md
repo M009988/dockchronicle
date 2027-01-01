@@ -33,7 +33,7 @@ Advanced incident correlation, long-term watch mode, and MCP Apps remain roadmap
 
 ## Quick start
 
-Requires Node.js 22.14 (>=22.14.0 <23.0.0) or 24 (>=24.0.0); Node 23 is unsupported. Tested on 22.14.0 and 24. Node 22.12/22.13 are not supported: better-sqlite3 13.2.0 crashes (SIGSEGV) on them.
+Requires Node.js 20.19 (>=20.19.0 <21), 22.12 (>=22.12.0), or 24+; Node 21 is excluded. Tested on 20.19.0, 22.12.0, 22.13.1, 22.14.0, 23.11.1, 24.14.1, and 26.15.1. better-sqlite3 12.11.1 is used; 13.2.0 crashes (SIGSEGV) on 22.12/22.13.
 
 ```bash
 git clone https://github.com/M009988/dockchronicle.git

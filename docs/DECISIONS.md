@@ -39,9 +39,9 @@
 
 **Decision:** `better-sqlite3` for the opt-in SQLite event journal (Phase 2).
 
-**Rationale:** The synchronous API supports Node.js 22.14+ CI runners and keeps persistence local and opt-in. Its native install is verified in CI and the production Docker build. Node 22.12/22.13 are not supported because better-sqlite3 13.2.0 crashes (SIGSEGV) on them; 22.14 is the first working Node 22 minor.
+**Rationale:** The synchronous API supports the tested Node 20.19+/22.12+/24+ CI matrix and keeps persistence local and opt-in. Its native install is verified in CI and the production Docker build. better-sqlite3 13.2.0 crashes (SIGSEGV) on Node 22.12/22.13, so 12.11.1 is pinned; it supports the Node 20–26 range. Node 21 is excluded from the matrix because rolldown 1.6.0/vitest 5.1.2 cannot install its optional wasm binding on 21.7.3 via `npm ci`.
 
-**Rejected:** `node:sqlite` (availability was not reliable across Node 22.14+/24 CI runners), `sql.js` (WASM and larger bundle), Postgres/MySQL (violates local-first/single-host simplicity).
+**Rejected:** `node:sqlite` (flagged on 22.12 and unavailable on 20.x, so availability was not reliable across the tested range), `sql.js` (WASM and larger bundle), Postgres/MySQL (violates local-first/single-host simplicity).
 
 ## D-006 — Testing
 
