@@ -54,11 +54,9 @@ describe.skipIf(!enabled)('real Docker integration', () => {
       Image: 'alpine:latest',
       Cmd: ['sh', '-c', "printf 'first\\n'; printf 'second\\n'"],
     });
-    let containerId: string | undefined;
     try {
       await container.start();
-      containerId = container.id;
-      const output = await engine.containerLogs(containerId, {
+      const output = await engine.containerLogs(container.id, {
         tail: 100,
         maxLines: 100,
         maxBytes: 10000,
@@ -68,11 +66,10 @@ describe.skipIf(!enabled)('real Docker integration', () => {
       expect(output.logs).toContain('second');
       expect(output.bytes).toBe(Buffer.byteLength(output.logs, 'utf8'));
     } finally {
-      if (containerId)
-        await docker
-          .getContainer(containerId)
-          .remove({ force: true })
-          .catch(() => {});
+      await docker
+        .getContainer(container.id)
+        .remove({ force: true })
+        .catch(() => {});
       await engine.close();
     }
   });
