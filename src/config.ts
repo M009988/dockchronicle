@@ -22,6 +22,8 @@ export interface DockerEndpointConfig {
   socketPath?: string;
   /** Windows Docker named pipe (e.g. `\\.\pipe\docker_engine`). */
   namedPipe?: string;
+  /** Hardened profile requires an explicitly configured filtered proxy socket. */
+  hardenedProxySocket?: string;
   /** Explicit remote host, allowed only with TLS. */
   host?: string;
   /** Remote Docker HTTPS port. */
@@ -107,8 +109,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DockChronicleC
   if (profile !== 'local-direct' && profile !== 'hardened') {
     throw new Error('DOCKCHRONICLE_SECURITY_PROFILE must be local-direct or hardened');
   }
+  if (profile === 'hardened' && !env.DOCKCHRONICLE_FILTERED_DOCKER_SOCKET) {
+    throw new Error(
+      'Hardened profile requires DOCKCHRONICLE_FILTERED_DOCKER_SOCKET pointing to a read-only filtered Docker proxy'
+    );
+  }
 
   const endpoint: DockerEndpointConfig = {};
+  if (profile === 'hardened') {
+    endpoint.hardenedProxySocket = env.DOCKCHRONICLE_FILTERED_DOCKER_SOCKET;
+  }
   if (namedPipe) endpoint.namedPipe = namedPipe;
   else if (socketPath) endpoint.socketPath = socketPath;
   if (remoteTcp) {
@@ -184,7 +194,9 @@ function readTlsFile(path: string): string {
 
 export function resolveDockerOptions(config: DockChronicleConfig): ResolvedDockerOptions {
   const opts: ResolvedDockerOptions = { timeout: config.requestTimeoutMs };
-  if (config.endpoint.namedPipe) {
+  if (config.endpoint.hardenedProxySocket) {
+    opts.socketPath = config.endpoint.hardenedProxySocket;
+  } else if (config.endpoint.namedPipe) {
     opts.host = `npipe://${config.endpoint.namedPipe}`;
   } else if (config.endpoint.socketPath) {
     opts.socketPath = config.endpoint.socketPath;

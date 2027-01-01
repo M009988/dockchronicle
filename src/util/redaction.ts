@@ -10,7 +10,7 @@
 const ANSI_RE = /[\u001b\u009b][[\]()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
 
 const CREDENTIAL_RE =
-  /(?:password|passwd|pwd|secret|token|bearer|authorization|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret|mysql[_-]?pwd|aws[_-]?secret[_-]?access[_-]?key|database[_-]?url|mongodb(?:\+srv)?|postgres(?:ql)?(?::\/\/)|redis(?::\/\/))\s*[:=]?\s*(?:\/\/|Bearer\s+)?[^\s,;]+/gi;
+  /(?:password|passwd|pwd|secret|token|bearer|authorization|auth|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret|mysql[_-]?pwd|aws[_-]?secret[_-]?access[_-]?key|database[_-]?url|mongodb(?:\+srv)?|postgres(?:ql)?(?::\/\/)|redis(?::\/\/)|npm[_-]?token|github[_-]?token|docker[_-]?auth)\s*[:=]?\s*(?:\/\/|Bearer\s+)?[^\s,;]+/gi;
 
 const SECRET_ENV_NAMES = new Set([
   'password',
@@ -41,7 +41,14 @@ const SECRET_ENV_NAMES = new Set([
 ]);
 
 export function isSecretEnvName(name: string): boolean {
-  return SECRET_ENV_NAMES.has(name.toLowerCase());
+  const normalized = name.toLowerCase();
+  return (
+    SECRET_ENV_NAMES.has(normalized) ||
+    /(?:^|[_-])(password|passwd|pwd|secret|token|credential|auth|private[_-]?key|api[_-]?key|access[_-]?key|cookie)(?:$|[_-])/.test(
+      normalized
+    ) ||
+    /(?:npm|github|docker|aws|azure|gcp).*token/.test(normalized)
+  );
 }
 
 export function redactEnvValue(name: string, value: string): string {
@@ -53,7 +60,18 @@ export function stripAnsi(value: string): string {
 }
 
 export function redactCredentials(value: string): string {
-  return value.replace(CREDENTIAL_RE, (match) => {
+  const pemRedacted = value.replace(
+    /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g,
+    '[REDACTED PRIVATE KEY]'
+  );
+  const jsonRedacted = pemRedacted.replace(
+    /"(?:auth|identitytoken|registrytoken|password|passwd|secret|token|access_token|refresh_token|authorization|client_secret)"\s*:\s*"[^"]*"/gi,
+    (match) => {
+      const colon = match.indexOf(':');
+      return match.slice(0, colon + 1) + '"[REDACTED]"';
+    }
+  );
+  return jsonRedacted.replace(CREDENTIAL_RE, (match) => {
     const separatorIdx = match.search(/[:=]/);
     if (separatorIdx === -1) return '[REDACTED]';
     return match.slice(0, separatorIdx + 1) + ' [REDACTED]';

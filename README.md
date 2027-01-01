@@ -82,6 +82,7 @@ By default, DockChronicle uses `/var/run/docker.sock`.
 | `DOCKER_CERT_PATH` | unset | Directory containing `ca.pem`, `cert.pem`, `key.pem` |
 | `DOCKER_TLS_VERIFY=1` | unset | Enables TLS file settings |
 | `DOCKCHRONICLE_SECURITY_PROFILE` | `local-direct` | `local-direct` or `hardened` |
+| `DOCKCHRONICLE_FILTERED_DOCKER_SOCKET` | unset | Required in hardened mode; Unix socket to a read-only filtered Docker proxy |
 | `DOCKCHRONICLE_REQUEST_TIMEOUT_MS` | `10000` | Positive Docker request timeout |
 | `DOCKCHRONICLE_MAX_LOG_LINES` | `200` | Positive log line bound |
 | `DOCKCHRONICLE_MAX_LOG_BYTES` | `65536` | Positive log byte bound |

@@ -138,8 +138,15 @@ export const ContainerInspectionSchema = z.object({
       memory: z.number().optional(),
       memory_swap: z.number().optional(),
       cap_add: z.array(z.string()).optional(),
-      devices: z.array(z.any()).optional(),
+      cap_drop: z.array(z.string()).optional(),
+      devices: z.array(z.unknown()).optional(),
       binds: z.array(z.string()).optional(),
+      security_opt: z.array(z.string()).optional(),
+      pids_limit: z.number().optional(),
+      uts_mode: z.string().optional(),
+      cgroupns_mode: z.string().optional(),
+      userns_mode: z.string().optional(),
+      nano_cpus: z.number().optional(),
     })
     .optional(),
   config: z

@@ -47,4 +47,20 @@ describe('DockChronicle configuration', () => {
       'Unsupported DOCKER_HOST scheme'
     );
   });
+
+  it('requires a filtered proxy for hardened mode', () => {
+    expect(() =>
+      loadConfig({
+        DOCKCHRONICLE_SECURITY_PROFILE: 'hardened',
+      })
+    ).toThrow('DOCKCHRONICLE_FILTERED_DOCKER_SOCKET');
+  });
+
+  it('resolves a hardened proxy socket instead of direct Docker access', () => {
+    const config = loadConfig({
+      DOCKCHRONICLE_SECURITY_PROFILE: 'hardened',
+      DOCKCHRONICLE_FILTERED_DOCKER_SOCKET: '/run/dockchronicle/docker.sock',
+    });
+    expect(config.endpoint.hardenedProxySocket).toBe('/run/dockchronicle/docker.sock');
+  });
 });

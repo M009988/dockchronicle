@@ -43,4 +43,57 @@ describe('runtime security audit', () => {
     const findings = auditContainerSecurity([{ inspection }]);
     expect(findings.map((finding) => finding.rule)).not.toContain('docker-socket-mount');
   });
+
+  it('finds unconfined security profiles, host namespaces, devices, and unlimited PIDs', () => {
+    const inspection = {
+      id: 'container-789',
+      name: 'dangerous',
+      image: 'dangerous:latest',
+      state: { status: 'running', running: true, paused: false, restarting: false },
+      host_config: {
+        pid_mode: 'host',
+        uts_mode: 'host',
+        cgroupns_mode: 'host',
+        userns_mode: 'host',
+        devices: [{ PathOnHost: '/dev/mem', PathInContainer: '/dev/mem' }],
+        pids_limit: 0,
+        security_opt: ['seccomp=unconfined', 'apparmor=unconfined'],
+        memory: 100,
+        cpu_quota: 10000,
+        readonly_rootfs: true,
+      },
+      config: { user: '10001', healthcheck: { test: ['CMD', 'true'] } },
+      network_settings: { ports: {} },
+    } as ContainerInspection;
+    const rules = auditContainerSecurity([{ inspection }]).map((finding) => finding.rule);
+    expect(rules).toContain('host-pid-namespace');
+    expect(rules).toContain('seccomp-unconfined');
+    expect(rules).toContain('apparmor-unconfined');
+    expect(rules).toContain('host-device-access');
+    expect(rules).toContain('unlimited-pids');
+  });
+
+  it('distinguishes wildcard and loopback published ports', () => {
+    const wildcard = {
+      id: 'container-wild',
+      name: 'wild',
+      image: 'wild:latest',
+      state: { status: 'running', running: true, paused: false, restarting: false },
+      host_config: { memory: 100, cpu_quota: 10000, readonly_rootfs: true, pids_limit: 100 },
+      config: { user: '10001', healthcheck: { test: ['CMD', 'true'] } },
+      network_settings: { ports: { '8080/tcp': [{ HostIp: '0.0.0.0', HostPort: '8080' }] } },
+    } as ContainerInspection;
+    const loopback = {
+      ...wildcard,
+      id: 'container-loop',
+      name: 'loop',
+      network_settings: { ports: { '8080/tcp': [{ HostIp: '127.0.0.1', HostPort: '8080' }] } },
+    } as ContainerInspection;
+    expect(
+      auditContainerSecurity([{ inspection: wildcard }]).map((finding) => finding.rule)
+    ).toContain('wildcard-published-ports');
+    expect(
+      auditContainerSecurity([{ inspection: loopback }]).map((finding) => finding.rule)
+    ).toContain('loopback-published-ports');
+  });
 });

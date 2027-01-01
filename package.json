@@ -46,6 +46,12 @@
   ],
   "author": "DockChronicle maintainers",
   "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bugs": {
     "url": "https://github.com/M009988/dockchronicle/issues"

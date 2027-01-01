@@ -37,3 +37,18 @@ coverage/
 # Environment
 .env
 .env.local
+.env.*
+!.env.example
+
+# Secrets and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+.npmrc
+.yarnrc
+
+# Packages
+*.tgz

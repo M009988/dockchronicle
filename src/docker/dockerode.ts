@@ -121,8 +121,20 @@ export function normalizeContainerInspect(raw: unknown): ContainerInspection {
       memory: typeof hostConfig.Memory === 'number' ? hostConfig.Memory : undefined,
       memory_swap: typeof hostConfig.MemorySwap === 'number' ? hostConfig.MemorySwap : undefined,
       cap_add: Array.isArray(hostConfig.CapAdd) ? hostConfig.CapAdd : undefined,
+      cap_drop: Array.isArray(hostConfig.CapDrop)
+        ? hostConfig.CapDrop.filter((v): v is string => typeof v === 'string')
+        : undefined,
       devices: Array.isArray(hostConfig.Devices) ? hostConfig.Devices : undefined,
       binds: Array.isArray(hostConfig.Binds) ? hostConfig.Binds.map(String) : undefined,
+      security_opt: Array.isArray(hostConfig.SecurityOpt)
+        ? hostConfig.SecurityOpt.filter((v): v is string => typeof v === 'string')
+        : undefined,
+      pids_limit: typeof hostConfig.PidsLimit === 'number' ? hostConfig.PidsLimit : undefined,
+      uts_mode: typeof hostConfig.UtsMode === 'string' ? hostConfig.UtsMode : undefined,
+      cgroupns_mode:
+        typeof hostConfig.CgroupnsMode === 'string' ? hostConfig.CgroupnsMode : undefined,
+      userns_mode: typeof hostConfig.UsernsMode === 'string' ? hostConfig.UsernsMode : undefined,
+      nano_cpus: typeof hostConfig.NanoCpus === 'number' ? hostConfig.NanoCpus : undefined,
     },
     config: {
       hostname: typeof config.Hostname === 'string' ? config.Hostname : undefined,

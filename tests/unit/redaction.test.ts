@@ -36,4 +36,11 @@ describe('log redaction', () => {
       expect(redacted).not.toContain('\u001b');
     }
   });
+
+  it('redacts Docker auth JSON, private keys, and secret-like names', () => {
+    expect(
+      redactLogLine('DOCKER_AUTH_CONFIG={"auths":{"registry":{"auth":"dXNlcjpwYXNz"}}}')
+    ).not.toContain('dXNlcjpwYXNz');
+    expect(redactCredentials('password=abc123')).not.toContain('abc123');
+  });
 });
