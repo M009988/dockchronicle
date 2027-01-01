@@ -9,7 +9,8 @@
 
 const ANSI_RE = /[\u001b\u009b][[\]()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
 
-const CREDENTIAL_RE = /(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret)\s*[:=]\s*[\S]+/gi;
+const CREDENTIAL_RE =
+  /(?:password|passwd|pwd|secret|token|bearer|authorization|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth[_-]?token|client[_-]?secret|mysql[_-]?pwd|aws[_-]?secret[_-]?access[_-]?key|database[_-]?url|mongodb(?:\+srv)?|postgres(?:ql)?(?::\/\/)|redis(?::\/\/))\s*[:=]?\s*(?:\/\/|Bearer\s+)?[^\s,;]+/gi;
 
 const SECRET_ENV_NAMES = new Set([
   'password',
@@ -31,6 +32,12 @@ const SECRET_ENV_NAMES = new Set([
   'mongodb_uri',
   'postgres_url',
   'redis_url',
+  'mysql_pwd',
+  'aws_access_key_id',
+  'aws_secret_access_key',
+  'authorization',
+  'bearer',
+  'jwt',
 ]);
 
 export function isSecretEnvName(name: string): boolean {
@@ -82,7 +89,14 @@ export function boundOutput(text: string, maxLines: number, maxBytes: number): B
       break;
     }
     const lineBytes = encoder.encode(lines[i] + (i < lines.length - 1 ? '\n' : '')).length;
-    if (bytes + lineBytes > maxBytes && kept.length > 0) {
+    if (bytes + lineBytes > maxBytes) {
+      const remaining = Math.max(0, maxBytes - bytes);
+      let prefix = '';
+      for (const char of lines[i]) {
+        if (encoder.encode(prefix + char).length > remaining) break;
+        prefix += char;
+      }
+      if (prefix) kept.push(prefix);
       truncated = true;
       break;
     }
@@ -99,7 +113,11 @@ export function boundOutput(text: string, maxLines: number, maxBytes: number): B
  * Truncate with an explicit notice so callers never mistake a bounded result
  * for a complete one.
  */
-export function boundWithNotice(text: string, maxLines: number, maxBytes: number): { output: string; truncated: boolean } {
+export function boundWithNotice(
+  text: string,
+  maxLines: number,
+  maxBytes: number
+): { output: string; truncated: boolean } {
   const result = boundOutput(text, maxLines, maxBytes);
   if (!result.truncated) return { output: result.content, truncated: false };
   const notice = `\n... [output bounded: ${result.lines} lines, ${result.bytes} bytes; truncated]`;

@@ -14,15 +14,15 @@ It is **not** a generic Docker CRUD wrapper. It deliberately exposes no containe
 
 ## 2. Product principles (non-negotiable)
 
-| # | Principle | Requirement |
-|---|-----------|-------------|
-| P1 | Local-first | All Docker data remains on the user's machine. No cloud telemetry, no automatic uploads. |
-| P2 | Read-oriented only | No destructive or mutating Docker operations are exposed through any tool. |
-| P3 | Deterministic diagnostics | Never invent root causes. Every finding cites evidence. Differentiate observed facts, rule-based inferences, and missing/unknown evidence. |
-| P4 | Bounded outputs | Never return unbounded logs, inspect payloads, or metrics. Cap lines and bytes everywhere. |
-| P5 | Secure by design | Docker daemon access is highly privileged. A read-only MCP tool is not a security boundary. Fail closed on invalid security config. |
-| P6 | Reusable core | Useful without Claude. Core engine is reusable by a CLI and future integrations; MCP is one transport adapter. |
-| P7 | Production quality | Tests, docs, release automation, and contributor experience are first-class, not afterthoughts. |
+| #   | Principle                 | Requirement                                                                                                                                |
+| --- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| P1  | Local-first               | All Docker data remains on the user's machine. No cloud telemetry, no automatic uploads.                                                   |
+| P2  | Read-oriented only        | No destructive or mutating Docker operations are exposed through any tool.                                                                 |
+| P3  | Deterministic diagnostics | Never invent root causes. Every finding cites evidence. Differentiate observed facts, rule-based inferences, and missing/unknown evidence. |
+| P4  | Bounded outputs           | Never return unbounded logs, inspect payloads, or metrics. Cap lines and bytes everywhere.                                                 |
+| P5  | Secure by design          | Docker daemon access is highly privileged. A read-only MCP tool is not a security boundary. Fail closed on invalid security config.        |
+| P6  | Reusable core             | Useful without Claude. Core engine is reusable by a CLI and future integrations; MCP is one transport adapter.                             |
+| P7  | Production quality        | Tests, docs, release automation, and contributor experience are first-class, not afterthoughts.                                            |
 
 ## 3. Scope — Phase 1 (MVP vertical slice)
 
@@ -48,26 +48,27 @@ Phase 1 does **not** include persistent SQLite recording, retention, reconnect h
 
 Each tool has narrow typed arguments (Zod v4), an explicit description, predictable behavior, bounded output, and read-only annotations where applicable.
 
-| Tool | Purpose | Phase |
-|------|---------|-------|
-| `get_runtime_overview` | Sanitized Docker daemon/environment summary | 1 |
-| `list_containers` | List containers with bounded, normalized summary | 1 |
-| `inspect_container` | Normalized container inspection (secrets/env redacted) | 1 |
-| `get_recent_events` | Recent Docker events from the live stream (bounded) | 1 |
-| `get_container_logs` | Bounded, redacted container logs | 1 |
-| `sample_container_resources` | CPU/memory sample for a container | 1 |
-| `map_runtime_topology` | Container↔image/network/volume/compose/port graph | 1 (basic relationships) |
-| `investigate_container_incident` | Evidence-backed incident reconstruction | 1 (restart loop + confirmed OOM) |
-| `audit_runtime_security` | Runtime configuration security review | 3 |
-| `capture_environment_snapshot` | Normalized configuration snapshot | 2 |
-| `compare_environment_snapshots` | Drift diff between snapshots | 2 |
-| `export_diagnostic_bundle` | Redacted diagnostic export | 2 |
+| Tool                             | Purpose                                                | Phase                            |
+| -------------------------------- | ------------------------------------------------------ | -------------------------------- |
+| `get_runtime_overview`           | Sanitized Docker daemon/environment summary            | 1                                |
+| `list_containers`                | List containers with bounded, normalized summary       | 1                                |
+| `inspect_container`              | Normalized container inspection (secrets/env redacted) | 1                                |
+| `get_recent_events`              | Recent Docker events from the live stream (bounded)    | 1                                |
+| `get_container_logs`             | Bounded, redacted container logs                       | 1                                |
+| `sample_container_resources`     | CPU/memory sample for a container                      | 1                                |
+| `map_runtime_topology`           | Container↔image/network/volume/compose/port graph      | 1 (basic relationships)          |
+| `investigate_container_incident` | Evidence-backed incident reconstruction                | 1 (restart loop + confirmed OOM) |
+| `audit_runtime_security`         | Runtime configuration security review                  | 3                                |
+| `capture_environment_snapshot`   | Normalized configuration snapshot                      | 2                                |
+| `compare_environment_snapshots`  | Drift diff between snapshots                           | 2                                |
+| `export_diagnostic_bundle`       | Redacted diagnostic export                             | 2                                |
 
 No tool forwards arbitrary Docker API requests. There is no `docker` proxy tool.
 
 ## 5. Output contract
 
 Every `DiagnosticFinding` includes:
+
 - `finding_id`, `rule_id`, `title`, `severity`, `confidence`, `explanation`
 - `observed_facts`, `evidence_ids`, `timestamps`, `affected_entities`
 - `alternative_possibilities` (where applicable)

@@ -21,6 +21,8 @@ import type {
 const RULE_RESTART_LOOP = 'restart-loop';
 const RULE_CONFIRMED_OOM = 'confirmed-oom';
 const RULE_SUSPECTED_OOM = 'suspected-oom';
+const RULE_HEALTH_CHECK_FAILURE = 'health-check-failure';
+const RULE_REPEATED_ABNORMAL_EXIT = 'repeated-abnormal-exits';
 
 export interface RuleContext {
   containerId: string;
@@ -43,7 +45,7 @@ function finding(
     evidenceIds: string[];
     alternatives?: string[];
     nextSteps: string[];
-  },
+  }
 ): DiagnosticFinding {
   return {
     finding_id: crypto.randomUUID(),
@@ -88,7 +90,11 @@ function isOomEvent(e: DockerEvent): boolean {
  * AND a Docker event indicating OOM termination. Exit code 137 alone is NOT
  * sufficient (it can also be SIGKILL from memory pressure or the kernel).
  */
-export function ruleConfirmedOom(ctx: ContainerFindingCtx, inspection: ContainerInspection, events: DockerEvent[]): DiagnosticFinding | null {
+export function ruleConfirmedOom(
+  ctx: ContainerFindingCtx,
+  inspection: ContainerInspection,
+  events: DockerEvent[]
+): DiagnosticFinding | null {
   const oomKilled = Boolean(inspection.state?.oom_killed);
   const exitCode = inspection.state?.exit_code;
   const oomEvents = events.filter(isOomEvent);
@@ -105,7 +111,9 @@ export function ruleConfirmedOom(ctx: ContainerFindingCtx, inspection: Container
     evidenceIds.push('inspection:state.exit_code');
   }
   if (oomEvents.length > 0) {
-    observedFacts.push(`Docker event stream contains ${oomEvents.length} OOM-related event(s) for this container.`);
+    observedFacts.push(
+      `Docker event stream contains ${oomEvents.length} OOM-related event(s) for this container.`
+    );
     evidenceIds.push(...oomEvents.map(() => 'events:oom'));
   }
 
@@ -136,7 +144,7 @@ export function ruleConfirmedOom(ctx: ContainerFindingCtx, inspection: Container
         'Review host and container memory limits (HostConfig.Memory).',
         'Check for recent image or configuration changes that increased memory use.',
       ],
-    },
+    }
   );
 }
 
@@ -147,12 +155,16 @@ export function ruleConfirmedOom(ctx: ContainerFindingCtx, inspection: Container
  * state shows restarting=true, or there are repeated start/stop/die events
  * in close succession.
  */
-export function ruleRestartLoop(ctx: ContainerFindingCtx, inspection: ContainerInspection, events: DockerEvent[]): DiagnosticFinding | null {
+export function ruleRestartLoop(
+  ctx: ContainerFindingCtx,
+  inspection: ContainerInspection,
+  events: DockerEvent[]
+): DiagnosticFinding | null {
   const restartCount = inspection.restart_count ?? 0;
   const restarting = Boolean(inspection.state?.restarting);
 
   const restartEvents = events.filter(
-    (e) => e.type === 'container' && /^(start|stop|die|restart)$/.test(e.action),
+    (e) => e.type === 'container' && /^(start|stop|die|restart)$/.test(e.action)
   );
 
   const observedFacts: string[] = [];
@@ -167,7 +179,9 @@ export function ruleRestartLoop(ctx: ContainerFindingCtx, inspection: ContainerI
     evidenceIds.push('inspection:state.restarting');
   }
   if (restartEvents.length > 0) {
-    observedFacts.push(`Event stream shows ${restartEvents.length} start/stop/die/restart event(s).`);
+    observedFacts.push(
+      `Event stream shows ${restartEvents.length} start/stop/die/restart event(s).`
+    );
     evidenceIds.push('events:container-lifecycle');
   }
 
@@ -198,18 +212,106 @@ export function ruleRestartLoop(ctx: ContainerFindingCtx, inspection: ContainerI
         'Review the restart policy (HostConfig.RestartPolicy.Name, MaximumRetryCount).',
         'Look at preceding Docker events (image change, config change, OOM).',
       ],
-    },
+    }
   );
 }
 
+export function ruleHealthCheckFailure(
+  ctx: ContainerFindingCtx,
+  inspection: ContainerInspection,
+  events: DockerEvent[]
+): DiagnosticFinding | null {
+  const healthEvents = events.filter(
+    (event) =>
+      event.action === 'health_status' &&
+      /unhealthy|failing/i.test(Object.values(event.attributes).join(' '))
+  );
+  const healthcheck = inspection.config?.healthcheck;
+  if (healthEvents.length === 0 && healthcheck?.test === undefined) return null;
+  if (healthEvents.length === 0) return null;
+
+  return finding(ctx, {
+    ruleId: RULE_HEALTH_CHECK_FAILURE,
+    title: 'Container health check failing',
+    severity: 'high',
+    confidence: 'confirmed',
+    explanation:
+      'Docker reports an unhealthy health status; application readiness is currently not demonstrated.',
+    observedFacts: [
+      `Docker event stream contains ${healthEvents.length} unhealthy health-status event(s).`,
+    ],
+    evidenceIds: healthEvents.map(() => 'events:health-status'),
+    alternatives: [
+      'A health check may be too aggressive for application startup or transient dependency latency.',
+      'The probe command or endpoint may be misconfigured rather than the application being unavailable.',
+    ],
+    nextSteps: [
+      'Inspect recent container logs and application readiness endpoints.',
+      'Review Healthcheck.Test, interval, timeout, retries, and start-period configuration.',
+      'Correlate health transitions with restarts, dependency failures, and resource pressure.',
+    ],
+  });
+}
+
+export function ruleRepeatedAbnormalExit(
+  ctx: ContainerFindingCtx,
+  _inspection: ContainerInspection,
+  events: DockerEvent[]
+): DiagnosticFinding | null {
+  const abnormalEvents = events.filter(
+    (event) =>
+      event.type === 'container' &&
+      event.action === 'die' &&
+      (() => {
+        const code = event.attributes.exitCode ?? event.attributes.exit_code;
+        return code !== undefined && code !== '0';
+      })()
+  );
+  if (abnormalEvents.length < 3) return null;
+
+  return finding(ctx, {
+    ruleId: RULE_REPEATED_ABNORMAL_EXIT,
+    title: 'Repeated abnormal container exits',
+    severity: 'high',
+    confidence: 'likely',
+    explanation:
+      'Multiple container die events have non-zero or missing exit codes and may indicate an application or runtime crash cycle.',
+    observedFacts: [`Event stream contains ${abnormalEvents.length} abnormal die event(s).`],
+    evidenceIds: abnormalEvents.map(() => 'events:container-die'),
+    alternatives: [
+      'The container may intentionally restart on a non-zero code.',
+      'The event window may include jobs or one-shot workloads.',
+    ],
+    nextSteps: [
+      'Compare exit codes from each abnormal termination.',
+      'Inspect logs from each crash window.',
+      'Review process supervisor behavior and restart policy.',
+    ],
+  });
+}
+
 /** Run all Phase 1 diagnostic rules for a container. */
-export function runDiagnosticRules(ctx: ContainerFindingCtx, inspection: ContainerInspection, events: DockerEvent[]): DiagnosticFinding[] {
+export function runDiagnosticRules(
+  ctx: ContainerFindingCtx,
+  inspection: ContainerInspection,
+  events: DockerEvent[]
+): DiagnosticFinding[] {
   const findings: DiagnosticFinding[] = [];
   const oom = ruleConfirmedOom(ctx, inspection, events);
   if (oom) findings.push(oom);
   const loop = ruleRestartLoop(ctx, inspection, events);
   if (loop) findings.push(loop);
+  const health = ruleHealthCheckFailure(ctx, inspection, events);
+  if (health) findings.push(health);
+  const abnormal = ruleRepeatedAbnormalExit(ctx, inspection, events);
+  if (abnormal) findings.push(abnormal);
   return findings;
 }
 
-export { RULE_RESTART_LOOP, RULE_CONFIRMED_OOM, RULE_SUSPECTED_OOM };
+export {
+  RULE_RESTART_LOOP,
+  RULE_CONFIRMED_OOM,
+  RULE_SUSPECTED_OOM,
+  RULE_HEALTH_CHECK_FAILURE,
+  RULE_REPEATED_ABNORMAL_EXIT,
+};

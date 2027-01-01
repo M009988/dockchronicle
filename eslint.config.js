@@ -5,7 +5,7 @@ export default [
   {
     ignores: ['node_modules/', 'dist/', 'coverage/', '*.tsbuildinfo'],
   },
-  ...tseslint.configs.recommended,
+  ...tseslint.configs['flat/recommended'],
   {
     files: ['src/**/*.ts', 'tests/**/*.ts'],
     languageOptions: {

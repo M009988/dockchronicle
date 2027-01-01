@@ -7,6 +7,8 @@
  * endpoint. See docs/SECURITY_MODEL.md and docs/THREAT_MODEL.md.
  */
 
+import { readFileSync } from 'node:fs';
+
 export type SecurityProfile = 'local-direct' | 'hardened';
 
 export interface DockerTlsConfig {
@@ -20,6 +22,10 @@ export interface DockerEndpointConfig {
   socketPath?: string;
   /** Windows Docker named pipe (e.g. `\\.\pipe\docker_engine`). */
   namedPipe?: string;
+  /** Explicit remote host, allowed only with TLS. */
+  host?: string;
+  /** Remote Docker HTTPS port. */
+  port?: number;
   /** Explicit TLS configuration. Mutually exclusive with unauthenticated TCP. */
   tls?: DockerTlsConfig;
 }
@@ -45,62 +51,152 @@ export const defaultConfig: DockChronicleConfig = {
 };
 
 function hasRemoteTcp(endpoint: DockerEndpointConfig): boolean {
-  return !endpoint.socketPath && !endpoint.namedPipe && !endpoint.tls;
+  return !!endpoint.host && !endpoint.tls;
+}
+
+function positiveInteger(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return parsed;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): DockChronicleConfig {
-  if (env.DOCKER_HOST && /^tcp:/i.test(env.DOCKER_HOST)) {
+  const dockerHost = env.DOCKER_HOST;
+  if (
+    dockerHost &&
+    !dockerHost.startsWith('unix://') &&
+    !dockerHost.startsWith('npipe://') &&
+    !dockerHost.startsWith('tcp://') &&
+    !dockerHost.startsWith('https://')
+  ) {
     throw new Error(
-      'Refusing to start: unauthenticated remote TCP Docker endpoint. Configure a local Unix socket, Windows named pipe, or explicit TLS.',
+      'Unsupported DOCKER_HOST scheme. Use unix://, npipe://, tcp://, or https:// Docker endpoints.'
+    );
+  }
+  const remoteTcp = dockerHost?.match(/^(?:tcp|https):\/\/([^:/]+|\[[^\]]+\])(?::(\d+))?/i);
+  const certPath = env.DOCKER_CERT_PATH;
+  const tlsEnabled = env.DOCKER_TLS_VERIFY === '1' && !!certPath;
+  const tls = tlsEnabled
+    ? {
+        ca: `${certPath}/ca.pem`,
+        cert: `${certPath}/cert.pem`,
+        key: `${certPath}/key.pem`,
+      }
+    : dockerHost?.startsWith('https://')
+      ? {}
+      : undefined;
+
+  if (remoteTcp && !tls) {
+    throw new Error(
+      'Refusing to start: unauthenticated remote Docker endpoint. Configure a local Unix socket, Windows named pipe, or explicit TLS.'
     );
   }
 
-  const socketPath = env.DOCKER_SOCKET ?? env.DOCKER_HOST?.replace(/^unix:\/\//, '') ?? defaultConfig.endpoint.socketPath;
-  const namedPipe = env.DOCKER_NAMED_PIPE ?? defaultConfig.endpoint.namedPipe;
-  const profile = (env.DOCKCHRONICLE_SECURITY_PROFILE as SecurityProfile | undefined) ?? 'local-direct';
+  const socketPath =
+    env.DOCKER_SOCKET ??
+    (dockerHost?.startsWith('unix://') ? dockerHost.replace(/^unix:\/\//, '') : undefined) ??
+    (!remoteTcp ? defaultConfig.endpoint.socketPath : undefined);
+  const namedPipe =
+    env.DOCKER_NAMED_PIPE ??
+    (dockerHost?.startsWith('npipe://') ? dockerHost.replace(/^npipe:\/\//, '') : undefined);
+  const profile =
+    (env.DOCKCHRONICLE_SECURITY_PROFILE as SecurityProfile | undefined) ?? 'local-direct';
+  if (profile !== 'local-direct' && profile !== 'hardened') {
+    throw new Error('DOCKCHRONICLE_SECURITY_PROFILE must be local-direct or hardened');
+  }
 
   const endpoint: DockerEndpointConfig = {};
   if (namedPipe) endpoint.namedPipe = namedPipe;
   else if (socketPath) endpoint.socketPath = socketPath;
+  if (remoteTcp) {
+    endpoint.host = remoteTcp[1];
+    endpoint.port = remoteTcp[2] ? Number(remoteTcp[2]) : 2376;
+  }
+  if (tls) endpoint.tls = tls;
 
   // Fail closed: never allow an unauthenticated remote TCP endpoint.
   if (hasRemoteTcp(endpoint)) {
     throw new Error(
-      'Refusing to start: unauthenticated remote TCP Docker endpoint. Configure a local Unix socket, Windows named pipe, or explicit TLS.',
+      'Refusing to start: unauthenticated remote TCP Docker endpoint. Configure a local Unix socket, Windows named pipe, or explicit TLS.'
     );
   }
 
   return {
     endpoint,
     securityProfile: profile,
-    requestTimeoutMs: Number(env.DOCKCHRONICLE_REQUEST_TIMEOUT_MS ?? defaultConfig.requestTimeoutMs),
+    requestTimeoutMs: positiveInteger(
+      env.DOCKCHRONICLE_REQUEST_TIMEOUT_MS,
+      defaultConfig.requestTimeoutMs,
+      'DOCKCHRONICLE_REQUEST_TIMEOUT_MS'
+    ),
     bounds: {
-      maxLogLines: Number(env.DOCKCHRONICLE_MAX_LOG_LINES ?? defaultConfig.bounds.maxLogLines),
-      maxLogBytes: Number(env.DOCKCHRONICLE_MAX_LOG_BYTES ?? defaultConfig.bounds.maxLogBytes),
-      maxEventLines: Number(env.DOCKCHRONICLE_MAX_EVENT_LINES ?? defaultConfig.bounds.maxEventLines),
+      maxLogLines: Math.min(
+        positiveInteger(
+          env.DOCKCHRONICLE_MAX_LOG_LINES,
+          defaultConfig.bounds.maxLogLines,
+          'DOCKCHRONICLE_MAX_LOG_LINES'
+        ),
+        5000
+      ),
+      maxLogBytes: Math.min(
+        positiveInteger(
+          env.DOCKCHRONICLE_MAX_LOG_BYTES,
+          defaultConfig.bounds.maxLogBytes,
+          'DOCKCHRONICLE_MAX_LOG_BYTES'
+        ),
+        1024 * 1024
+      ),
+      maxEventLines: Math.min(
+        positiveInteger(
+          env.DOCKCHRONICLE_MAX_EVENT_LINES,
+          defaultConfig.bounds.maxEventLines,
+          'DOCKCHRONICLE_MAX_EVENT_LINES'
+        ),
+        500
+      ),
     },
   };
 }
 
-export type ResolvedDockerOptions = {
+export interface ResolvedDockerOptions {
   socketPath?: string;
   host?: string;
+  port?: number;
+  protocol?: 'https';
   ca?: string;
   cert?: string;
   key?: string;
-};
+  timeout?: number;
+}
+
+function readTlsFile(path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    throw new Error(
+      `Unable to read Docker TLS file ${path}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
 
 export function resolveDockerOptions(config: DockChronicleConfig): ResolvedDockerOptions {
-  const opts: ResolvedDockerOptions = {};
+  const opts: ResolvedDockerOptions = { timeout: config.requestTimeoutMs };
   if (config.endpoint.namedPipe) {
     opts.host = `npipe://${config.endpoint.namedPipe}`;
   } else if (config.endpoint.socketPath) {
     opts.socketPath = config.endpoint.socketPath;
+  } else if (config.endpoint.host) {
+    opts.host = config.endpoint.host;
+    opts.port = config.endpoint.port;
+    opts.protocol = 'https';
   }
   if (config.endpoint.tls) {
-    opts.ca = config.endpoint.tls.ca;
-    opts.cert = config.endpoint.tls.cert;
-    opts.key = config.endpoint.tls.key;
+    if (config.endpoint.tls.ca) opts.ca = readTlsFile(config.endpoint.tls.ca);
+    if (config.endpoint.tls.cert) opts.cert = readTlsFile(config.endpoint.tls.cert);
+    if (config.endpoint.tls.key) opts.key = readTlsFile(config.endpoint.tls.key);
   }
   return opts;
 }

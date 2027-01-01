@@ -23,7 +23,7 @@ The MCP server connects directly to the configured local Docker endpoint (Unix s
 The MCP server connects to a filtered endpoint: a method-and-route allowlisting API proxy, or a Docker authorization plugin (AuthZ plugin).
 
 - The server connects to the filtered endpoint and **never bypasses it**.
-- Only read-oriented routes/methods are allowlisted (GET on container/json, container/*/json, stats, events, info, version, network/*, volume/*).
+- Only read-oriented routes/methods are allowlisted (GET on container/json, container/_/json, stats, events, info, version, network/_, volume/*).
 - Mutating routes (POST /containers/create, /start, /stop, /restart, /exec, /images/*, /prune, etc.) are rejected by the proxy, not by the MCP server.
 
 If a secure proxy integration is developed, it is tested against: POST, PUT, PATCH, DELETE, unknown routes, API version prefix variations, encoded paths, method-override headers, streaming endpoints, and rejected requests. It is not claimed secure without negative tests and a threat model.
@@ -37,18 +37,18 @@ If a secure proxy integration is developed, it is tested against: POST, PUT, PAT
 
 ## 4. Protections (enforced in code)
 
-| Protection | Enforcement |
-|------------|-------------|
-| Read-only surface | No mutating Docker operations in the `DockerEngine` interface or MCP tools. |
-| No arbitrary API proxy | No tool forwards arbitrary Docker API requests. |
-| Zod input validation | Every MCP tool input validated against a narrow schema before handling. |
-| Output bounding | Logs, inspect payloads, event lists, and metrics capped by lines and bytes. |
-| Secret redaction | Common credential patterns redacted; raw env values never exposed. |
-| ANSI/control sanitization | Logs stripped of ANSI and terminal control characters. |
-| Untrusted data handling | Logs, labels, image metadata treated as untrusted; never executed or interpreted. |
-| No subprocess from user data | No `child_process` invoked with user or container data. |
-| No network listener | STDIO only; no TCP listener opened by default. |
-| Fail closed | Invalid security config → server refuses to start, not degrades to insecure. |
+| Protection                   | Enforcement                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| Read-only surface            | No mutating Docker operations in the `DockerEngine` interface or MCP tools.       |
+| No arbitrary API proxy       | No tool forwards arbitrary Docker API requests.                                   |
+| Zod input validation         | Every MCP tool input validated against a narrow schema before handling.           |
+| Output bounding              | Logs, inspect payloads, event lists, and metrics capped by lines and bytes.       |
+| Secret redaction             | Common credential patterns redacted; raw env values never exposed.                |
+| ANSI/control sanitization    | Logs stripped of ANSI and terminal control characters.                            |
+| Untrusted data handling      | Logs, labels, image metadata treated as untrusted; never executed or interpreted. |
+| No subprocess from user data | No `child_process` invoked with user or container data.                           |
+| No network listener          | STDIO only; no TCP listener opened by default.                                    |
+| Fail closed                  | Invalid security config → server refuses to start, not degrades to insecure.      |
 
 ## 5. Logging safety
 
@@ -64,11 +64,11 @@ If a secure proxy integration is developed, it is tested against: POST, PUT, PAT
 
 ## 7. Responsibility matrix
 
-| Concern | DockChronicle | Operator / user |
-|---------|---------------|-----------------|
-| Read-only tool surface | Enforced | — |
-| Socket file permissions | — | Operator |
-| Rootless vs rootful daemon | Disclosed | Operator |
-| AuthZ proxy / filtered endpoint | Supports (profile B) | Operator deploys |
-| Host firewall / network isolation | — | Operator |
-| Secret management in containers | — | Operator |
+| Concern                           | DockChronicle        | Operator / user  |
+| --------------------------------- | -------------------- | ---------------- |
+| Read-only tool surface            | Enforced             | —                |
+| Socket file permissions           | —                    | Operator         |
+| Rootless vs rootful daemon        | Disclosed            | Operator         |
+| AuthZ proxy / filtered endpoint   | Supports (profile B) | Operator deploys |
+| Host firewall / network isolation | —                    | Operator         |
+| Secret management in containers   | —                    | Operator         |

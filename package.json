@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "Local-first Docker runtime incident intelligence and forensic observability for AI assistants. Persistent event history, evidence-backed incident analysis, configuration drift detection, runtime topology mapping, and security auditing exposed through MCP and CLI.",
   "main": "dist/index.js",
+  "bin": {
+    "dockchronicle": "dist/cli.js"
+  },
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
@@ -21,6 +24,7 @@
     "start:dist": "node dist/mcp/server.js",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:real-docker": "DOCKCHRONICLE_REAL_DOCKER_INTEGRATION=1 vitest run tests/integration",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
     "lint:fix": "eslint src tests --fix",
@@ -53,6 +57,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/dockerode": "4.0.2",
     "@types/node": "22.20.8",
     "@typescript-eslint/eslint-plugin": "8.77.0",

@@ -18,7 +18,15 @@ export type Severity = z.infer<typeof SeveritySchema>;
 export const ConfidenceSchema = z.enum(['confirmed', 'likely', 'possible', 'unknown']);
 export type Confidence = z.infer<typeof ConfidenceSchema>;
 
-export const EntityTypeSchema = z.enum(['container', 'image', 'network', 'volume']);
+export const EntityTypeSchema = z.enum([
+  'container',
+  'image',
+  'network',
+  'volume',
+  'compose',
+  'port',
+  'host',
+]);
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 
 // ---------------------------------------------------------------------------
@@ -115,37 +123,48 @@ export const ContainerInspectionSchema = z.object({
     started_at: z.string().optional(),
   }),
   restart_count: z.number().optional(),
-  host_config: z.object({
-    restart_policy: z.object({ name: z.string(), maximum_retry_count: z.number().optional() }).optional(),
-    network_mode: z.string().optional(),
-    pid_mode: z.string().optional(),
-    ipc_mode: z.string().optional(),
-    privileged: z.boolean().optional(),
-    readonly_rootfs: z.boolean().optional(),
-    cpu_period: z.number().optional(),
-    cpu_quota: z.number().optional(),
-    memory: z.number().optional(),
-    memory_swap: z.number().optional(),
-    cap_add: z.array(z.string()).optional(),
-    devices: z.array(z.any()).optional(),
-    binds: z.array(z.string()).optional(),
-  }).optional(),
-  config: z.object({
-    hostname: z.string().optional(),
-    env: z.array(z.string()).optional(),
-    labels: z.record(z.string(), z.string()).optional(),
-    healthcheck: z.object({
-      test: z.array(z.string()).optional(),
-      interval: z.number().optional(),
-      timeout: z.number().optional(),
-      retries: z.number().optional(),
-      start_period: z.number().optional(),
-    }).optional(),
-  }).optional(),
-  network_settings: z.object({
-    networks: z.record(z.string(), z.any()).optional(),
-    ports: z.record(z.string(), z.any()).optional(),
-  }).optional(),
+  host_config: z
+    .object({
+      restart_policy: z
+        .object({ name: z.string(), maximum_retry_count: z.number().optional() })
+        .optional(),
+      network_mode: z.string().optional(),
+      pid_mode: z.string().optional(),
+      ipc_mode: z.string().optional(),
+      privileged: z.boolean().optional(),
+      readonly_rootfs: z.boolean().optional(),
+      cpu_period: z.number().optional(),
+      cpu_quota: z.number().optional(),
+      memory: z.number().optional(),
+      memory_swap: z.number().optional(),
+      cap_add: z.array(z.string()).optional(),
+      devices: z.array(z.any()).optional(),
+      binds: z.array(z.string()).optional(),
+    })
+    .optional(),
+  config: z
+    .object({
+      hostname: z.string().optional(),
+      user: z.string().optional(),
+      env: z.array(z.string()).optional(),
+      labels: z.record(z.string(), z.string()).optional(),
+      healthcheck: z
+        .object({
+          test: z.array(z.string()).optional(),
+          interval: z.number().optional(),
+          timeout: z.number().optional(),
+          retries: z.number().optional(),
+          start_period: z.number().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  network_settings: z
+    .object({
+      networks: z.record(z.string(), z.any()).optional(),
+      ports: z.record(z.string(), z.any()).optional(),
+    })
+    .optional(),
 });
 export type ContainerInspection = z.infer<typeof ContainerInspectionSchema>;
 
@@ -157,10 +176,12 @@ export const DockerEventSchema = z.object({
   id: z.string().uuid().optional(), // synthesized when not present in raw event
   type: z.string(),
   action: z.string(),
-  actor: z.object({
-    id: z.string(),
-    attributes: z.record(z.string(), z.string()).optional(),
-  }).optional(),
+  actor: z
+    .object({
+      id: z.string(),
+      attributes: z.record(z.string(), z.string()).optional(),
+    })
+    .optional(),
   time: z.string().datetime({ offset: true }).optional(),
   time_nano: z.number().optional(),
   attributes: z.record(z.string(), z.string()),
@@ -175,11 +196,14 @@ export const ResourceSampleSchema = z.object({
   container_id: z.string(),
   timestamp: z.string().datetime({ offset: true }),
   cpu_percent: z.number().optional(),
-  memory_usage: z.number().optional(),   // bytes
-  memory_limit: z.number().optional(),   // bytes
+  memory_usage: z.number().optional(), // bytes
+  memory_limit: z.number().optional(), // bytes
   memory_percent: z.number().optional(),
   network_rx: z.number().optional(),
   network_tx: z.number().optional(),
+  pids: z.number().optional(),
+  block_read: z.number().optional(),
+  block_write: z.number().optional(),
 });
 export type ResourceSample = z.infer<typeof ResourceSampleSchema>;
 
@@ -198,12 +222,12 @@ export const LogOutputSchema = z.object({
 });
 export type LogOutput = z.infer<typeof LogOutputSchema>;
 
-export type LogOptions = {
+export interface LogOptions {
   tail?: number;
   since?: string;
   maxLines?: number;
   maxBytes?: number;
-};
+}
 
 // ---------------------------------------------------------------------------
 // Topology graph
@@ -303,6 +327,15 @@ export function validateDockerEvent(value: unknown): DockerEvent {
 }
 export function validateResourceSample(value: unknown): ResourceSample {
   return ResourceSampleSchema.parse(value);
+}
+export function validateLogOutput(value: unknown): LogOutput {
+  return LogOutputSchema.parse(value);
+}
+export function validateRuntimeTopology(value: unknown): RuntimeTopology {
+  return RuntimeTopologySchema.parse(value);
+}
+export function validateSecurityFinding(value: unknown): SecurityFinding {
+  return SecurityFindingSchema.parse(value);
 }
 export function validateDiagnosticFinding(value: unknown): DiagnosticFinding {
   return DiagnosticFindingSchema.parse(value);

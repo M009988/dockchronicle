@@ -91,9 +91,10 @@ export class FakeDockerEngine implements DockerEngine {
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
     const insp = this.inspections[id];
     if (!insp) {
-      const err = new DockerEngineError(`No such container: ${id}`, 'CONTAINER_NOT_FOUND');
-      (err as any).statusCode = 404;
-      throw err;
+      throw Object.assign(
+        new DockerEngineError(`No such container: ${id}`, 'CONTAINER_NOT_FOUND'),
+        { statusCode: 404 }
+      );
     }
     return { ...insp };
   }
@@ -110,14 +111,18 @@ export class FakeDockerEngine implements DockerEngine {
       container_id: id,
       logs: bounded.output,
       truncated: bounded.truncated,
-      lines: text.split('\n').length,
-      bytes: new TextEncoder().encode(text).length,
+      lines: bounded.output === '' ? 0 : bounded.output.split('\n').length,
+      bytes: new TextEncoder().encode(bounded.output).length,
       since: opts?.since,
       tail: opts?.tail,
     };
   }
 
-  async recentEvents(opts?: { since?: string; until?: string; limit?: number }): Promise<DockerEvent[]> {
+  async recentEvents(opts?: {
+    since?: string;
+    until?: string;
+    limit?: number;
+  }): Promise<DockerEvent[]> {
     this.fail('recentEvents');
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
     let result = [...this.events];
@@ -130,9 +135,10 @@ export class FakeDockerEngine implements DockerEngine {
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
     const sample = this.samples[id];
     if (!sample) {
-      const err = new DockerEngineError(`No such container: ${id}`, 'CONTAINER_NOT_FOUND');
-      (err as any).statusCode = 404;
-      throw err;
+      throw Object.assign(
+        new DockerEngineError(`No such container: ${id}`, 'CONTAINER_NOT_FOUND'),
+        { statusCode: 404 }
+      );
     }
     return { ...sample };
   }
