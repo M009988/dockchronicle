@@ -40,6 +40,7 @@ npm start
 ```
 
 Configure an MCP client to launch `npx dockchronicle` or `node dist/mcp/server.js`.
+See [MCP setup examples](docs/MCP_SETUP.md) for VS Code and Claude Desktop.
 
 Available tools:
 

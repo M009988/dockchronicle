@@ -16,7 +16,10 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "CHANGELOG.md",
+    "LICENSE",
+    "docs/MCP_SETUP.md",
+    "docs/REAL_WORLD_TESTING.md"
   ],
   "scripts": {
     "build": "tsc",
@@ -30,6 +33,8 @@
     "lint:fix": "eslint src tests --fix",
     "format": "prettier --check src tests docs",
     "format:write": "prettier --write src tests docs",
+    "package:check": "npm pack --dry-run",
+    "audit:all": "npm audit",
     "prepare": "npm run build"
   },
   "repository": {
