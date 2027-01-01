@@ -1,7 +1,7 @@
 {
   "name": "dockchronicle",
   "version": "0.1.0",
-  "description": "Local-first Docker runtime incident intelligence and forensic observability for AI assistants. Persistent event history, evidence-backed incident analysis, configuration drift detection, runtime topology mapping, and security auditing exposed through MCP and CLI.",
+  "description": "Local-first Docker runtime incident intelligence exposed through MCP and a read-only JSON CLI.",
   "main": "dist/index.js",
   "bin": {
     "dockchronicle": "dist/cli.js"
@@ -17,7 +17,11 @@
     "dist",
     "README.md",
     "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
     "LICENSE",
+    "SECURITY.md",
+    "SUPPORT.md",
     "docs/MCP_SETUP.md",
     "docs/REAL_WORLD_TESTING.md"
   ],
