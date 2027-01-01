@@ -77,7 +77,7 @@
 
 **Decision:** No container create/delete/start/stop/restart/exec/prune, no image pull/push/build, no arbitrary Docker API proxy tool — in any phase.
 
-**Rationale:** Product principle P2 (read-oriented) and security requirement that a read-only MCP tool is not a security boundary. Mutating the environment through an AI-assisted tool expands the blast radius of prompt injection and operator error.
+**Rationale:** Product principle P2 (read-oriented) and security requirement that a read-only MCP tool is not a security boundary. Mutating the environment through an assistant workflow expands the blast radius of prompt injection and operator error.
 
 ## Open decisions (to be resolved in later phases)
 
