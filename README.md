@@ -1,7 +1,6 @@
 # DockChronicle
 
 [![CI](https://github.com/M009988/dockchronicle/actions/workflows/ci.yml/badge.svg)](https://github.com/M009988/dockchronicle/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/npm/v/dockchronicle)](https://www.npmjs.com/package/dockchronicle)
 [![License](https://img.shields.io/github/license/M009988/dockchronicle)](LICENSE)
 
 **Local-first Docker runtime incident intelligence, exposed through MCP and a JSON CLI.**
@@ -10,7 +9,7 @@ DockChronicle helps operators and MCP clients inspect containers, correlate runt
 
 > Read-only by design. No container start, stop, restart, remove, exec, pull, push, build, or arbitrary Docker API proxy.
 
-## Why DockChronicle
+## Implemented Features
 
 Docker APIs expose large amounts of raw state, but incident response still requires normalization, redaction, evidence, and deterministic interpretation.
 
@@ -24,16 +23,24 @@ DockChronicle provides:
 - **Bounded observability** — ANSI removal, credential redaction, line limits, byte limits, and event limits
 - **Reusable core** — the same Docker engine and collectors power MCP and CLI surfaces
 
+## Planned Features
+
+Persistent event history, SQLite retention, configuration snapshots/drift comparison, diagnostic bundle export, the full security auditor, advanced incident correlation, watch mode, and MCP Apps are roadmap work and are not currently implemented. See [the roadmap](docs/ROADMAP.md).
+
 ## Quick start
 
 Requires Node.js 22.12 or newer.
 
 ```bash
-npm install -g dockchronicle
+git clone https://github.com/M009988/dockchronicle.git
+cd dockchronicle
+npm install
+npm run build
+npm link
 dockchronicle --help
 ```
 
-For local Docker:
+After `npm link`, run DockChronicle against the local Docker socket:
 
 ```bash
 dockchronicle overview
@@ -45,6 +52,8 @@ dockchronicle audit --all
 ```
 
 All CLI output is JSON.
+
+Until the package is first published to npm, do not use `npm install -g dockchronicle` or `npx dockchronicle`; both currently require a published registry package. The repository release workflow publishes the package after a GitHub Release is published and `NPM_TOKEN` is configured.
 
 ## MCP
 

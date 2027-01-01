@@ -1,5 +1,69 @@
 # Release
 
+## GitHub About
+
+Use this description in repository settings:
+
+> Local-first Docker runtime incident intelligence exposed through an MCP server and read-only JSON CLI.
+
+## v0.1.0 tag
+
+Create the first release tag after CI is green:
+
+```bash
+git tag -a v0.1.0 -m "DockChronicle v0.1.0"
+git push origin v0.1.0
+```
+
+Create a GitHub Release for `v0.1.0` and use this template:
+
+````markdown
+## DockChronicle v0.1.0
+
+Initial source release of a local-first Docker runtime incident intelligence MCP server and read-only JSON CLI.
+
+### Included
+
+- Runtime overview and normalized container inventory
+- Bounded, redacted container logs and recent Docker events
+- Container resource samples
+- Runtime topology mapping
+- Restart-loop, confirmed-OOM, health-check, and abnormal-exit rules
+- Runtime security review
+- MCP STDIO tools and JSON CLI commands
+- Docker-free unit tests and opt-in real-Docker/MCP integration tests
+
+### Requirements
+
+- Node.js 22.12 or newer
+- A local Docker socket or explicitly configured hardened proxy/TLS endpoint
+
+### Verification
+
+- `npm test`
+- `npm run typecheck`
+- `npm run lint`
+- `npm run format`
+- `npm run build`
+- `npm audit`
+- `npm run package:check`
+
+### Installation
+
+Install from source until npm publication is completed:
+
+```bash
+git clone https://github.com/M009988/dockchronicle.git
+cd dockchronicle
+npm install
+npm run build
+npm link
+dockchronicle --help
+```
+````
+
+````
+
 ## Preconditions
 
 - CI is green on `main`.
@@ -23,7 +87,7 @@
    npm run build
    npm audit
    npm run package:check
-   ```
+````
 
 3. Commit and tag the release.
 4. Create a GitHub release.

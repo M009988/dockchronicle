@@ -1,6 +1,7 @@
 {
   "name": "dockchronicle",
   "version": "0.1.0",
+  "private": false,
   "description": "Local-first Docker runtime incident intelligence exposed through MCP and a read-only JSON CLI.",
   "main": "dist/index.js",
   "bin": {

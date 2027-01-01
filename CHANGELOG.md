@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 - v0.1.0
+
+Initial source release. This version is structurally ready for npm publication but has not been published to the npm registry yet.
 
 - Added local-first Docker MCP and JSON CLI read paths.
 - Added normalized container, log, event, resource, topology, and incident models.
