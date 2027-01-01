@@ -23,6 +23,7 @@ import {
 import { collectTopology } from '../collectors/topology.js';
 import { runDiagnosticRules } from '../analysis/rules.js';
 import { auditContainerSecurity } from '../analysis/security.js';
+import { DockChronicleJournal } from '../storage/journal.js';
 import {
   validateContainerInspection,
   validateContainerSummary,
@@ -38,7 +39,11 @@ import {
 import type { LogOutput, ResourceSample, RuntimeTopology } from '../models/index.js';
 import { loadConfig, DockChronicleConfig } from '../config.js';
 
-export function createMcpServer(engine: DockerEngine, config: DockChronicleConfig): McpServer {
+export function createMcpServer(
+  engine: DockerEngine,
+  config: DockChronicleConfig,
+  journal?: DockChronicleJournal
+): McpServer {
   const server = new McpServer({
     name: 'dockchronicle',
     version: '0.1.0',
@@ -147,20 +152,39 @@ export function createMcpServer(engine: DockerEngine, config: DockChronicleConfi
       }),
     },
     async ({ since, until, limit }) => {
-      const events = await collectRecentEvents(engine, {
+      const collection = await collectRecentEvents(engine, {
         since,
         until,
         limit: Math.min(limit, config.bounds.maxEventLines),
       });
-      const validated = events.map((e) => validateDockerEvent(e));
+      journal?.recordEvents(collection);
+      const validated = collection.events.map((e) => validateDockerEvent(e));
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ count: validated.length, events: validated }, null, 2),
+            text: JSON.stringify(
+              {
+                count: validated.length,
+                complete: collection.complete,
+                dropped_frames: collection.dropped_frames,
+                dropped_events: collection.dropped_events,
+                reason: collection.reason,
+                events: validated,
+              },
+              null,
+              2
+            ),
           },
         ],
-        structuredContent: { count: validated.length, events: validated },
+        structuredContent: {
+          count: validated.length,
+          complete: collection.complete,
+          dropped_frames: collection.dropped_frames,
+          dropped_events: collection.dropped_events,
+          reason: collection.reason,
+          events: validated,
+        },
       };
     }
   );
@@ -270,30 +294,56 @@ export function createMcpServer(engine: DockerEngine, config: DockChronicleConfi
     async ({ container_id }) => {
       const insp = await inspectContainer(engine, container_id);
       validateContainerInspection(insp);
-      const events = await collectRecentEvents(engine, {
+      const eventCollection = await collectRecentEvents(engine, {
         limit: config.bounds.maxEventLines,
       });
+      journal?.recordEvents(eventCollection, insp.id);
       const validatedEvents = filterEventsForContainer(
-        events.map((e) => validateDockerEvent(e)),
+        eventCollection.events.map((e) => validateDockerEvent(e)),
         insp.id
       );
       const evidence = [
-        makeEvidenceRecord(`docker:container:inspect:${insp.id}`, {
-          inspection_summary: { id: insp.id, state: insp.state, restart_count: insp.restart_count },
-        }),
-        makeEvidenceRecord(`docker:events:${insp.id}`, {
-          event_count: validatedEvents.length,
-        }),
+        makeEvidenceRecord(
+          `docker:container:inspect:${insp.id}`,
+          {
+            inspection_summary: {
+              id: insp.id,
+              state: insp.state,
+              restart_count: insp.restart_count,
+            },
+          },
+          {
+            objectId: insp.id,
+            redactionStatus: 'redacted',
+            collectionStatus: 'complete',
+            limitations: ['Normalized inspection fields only; raw Docker inspect payload omitted.'],
+          }
+        ),
+        makeEvidenceRecord(
+          `docker:events:${insp.id}`,
+          {
+            event_count: validatedEvents.length,
+          },
+          {
+            objectId: insp.id,
+            redactionStatus: 'sanitized',
+            collectionStatus: eventCollection.complete ? 'complete' : 'partial',
+            limitations: eventCollection.complete
+              ? ['Container-specific events filtered from the bounded collection.']
+              : [
+                  `Event collection incomplete: ${eventCollection.reason ?? 'interrupted'}; ${eventCollection.dropped_frames} dropped frames; ${eventCollection.dropped_events} dropped events.`,
+                ],
+          }
+        ),
       ];
       const ctx = {
         containerId: insp.id,
         containerName: insp.name,
         now: new Date().toISOString(),
+        inspectionEvidenceId: evidence[0].evidence_id,
+        eventEvidenceId: evidence[1].evidence_id,
       };
       const findings = runDiagnosticRules(ctx, insp, validatedEvents);
-      for (const finding of findings) {
-        finding.evidence_ids = evidence.map((record) => record.evidence_id);
-      }
       const report = {
         container_id: insp.id,
         container_name: insp.name,
@@ -305,6 +355,7 @@ export function createMcpServer(engine: DockerEngine, config: DockChronicleConfi
         generated_at: new Date().toISOString(),
         findings,
         evidence,
+        event_collection: eventCollection,
       };
       validateIncidentReport(report);
       return {
@@ -331,23 +382,40 @@ export function createMcpServer(engine: DockerEngine, config: DockChronicleConfi
     async ({ all }) => {
       const containers = await listContainers(engine, { all });
       const inspections = [];
+      const skippedContainers: Array<{ container_id: string; reason: string }> = [];
       for (const container of containers) {
         try {
           inspections.push({
             inspection: validateContainerInspection(await inspectContainer(engine, container.id)),
           });
-        } catch {
-          // A stopped or inaccessible container should not prevent auditing the rest.
+        } catch (error) {
+          skippedContainers.push({
+            container_id: container.id,
+            reason:
+              error instanceof Error ? error.message.slice(0, 256) : 'Container inspection failed',
+          });
         }
       }
       const findings = auditContainerSecurity(inspections);
       findings.forEach(validateSecurityFinding);
+      const coverage =
+        skippedContainers.length === 0
+          ? 'complete'
+          : inspections.length === 0
+            ? 'unavailable'
+            : 'partial';
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify(
-              { containers_scanned: inspections.length, count: findings.length, findings },
+              {
+                containers_scanned: inspections.length,
+                containers_skipped: skippedContainers,
+                coverage,
+                count: findings.length,
+                findings,
+              },
               null,
               2
             ),
@@ -355,9 +423,193 @@ export function createMcpServer(engine: DockerEngine, config: DockChronicleConfi
         ],
         structuredContent: {
           containers_scanned: inspections.length,
+          containers_skipped: skippedContainers,
+          coverage,
           count: findings.length,
           findings,
         },
+      };
+    }
+  );
+
+  server.registerTool(
+    'capture_environment_snapshot',
+    {
+      title: 'Capture Environment Snapshot',
+      description:
+        'Captures an allowlisted, normalized Docker environment snapshot when recording is enabled.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({}),
+    },
+    async () => {
+      if (!journal) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: 'Recording is disabled. Set DOCKCHRONICLE_RECORD_EVENTS=1.' },
+          ],
+        };
+      }
+      const environment = await collectEnvironment(engine);
+      const containers = await listContainers(engine, { all: true });
+      const topology = await collectTopology(engine, containers);
+      const snapshot = journal.captureSnapshot({
+        environment,
+        containers,
+        topology,
+        captured_without_logs: true,
+        captured_without_environment_values: true,
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(snapshot, null, 2) }],
+        structuredContent: snapshot,
+      };
+    }
+  );
+
+  server.registerTool(
+    'compare_environment_snapshots',
+    {
+      title: 'Compare Environment Snapshots',
+      description: 'Compares two stored normalized snapshots and reports meaningful changes.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({
+        base_snapshot_id: z.string().uuid(),
+        comparison_snapshot_id: z.string().uuid(),
+      }),
+    },
+    async ({ base_snapshot_id, comparison_snapshot_id }) => {
+      if (!journal) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: 'Recording is disabled. Set DOCKCHRONICLE_RECORD_EVENTS=1.' },
+          ],
+        };
+      }
+      const diff = journal.compareSnapshots(base_snapshot_id, comparison_snapshot_id);
+      if (!diff) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'One or both snapshot IDs were not found.' }],
+        };
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(diff, null, 2) }],
+        structuredContent: diff,
+      };
+    }
+  );
+
+  server.registerTool(
+    'export_diagnostic_bundle',
+    {
+      title: 'Export Diagnostic Bundle',
+      description:
+        'Exports redacted recording status, recent events, and snapshots for diagnostics.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({
+        container_id: z.string().min(1).optional(),
+        limit: z.number().int().min(1).max(500).optional().default(200),
+      }),
+    },
+    async ({ container_id, limit }) => {
+      if (!journal) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: 'Recording is disabled. Set DOCKCHRONICLE_RECORD_EVENTS=1.' },
+          ],
+        };
+      }
+      const bundle = {
+        exported_at: new Date().toISOString(),
+        status: journal.status(),
+        events: journal.getEvents(container_id, limit),
+        snapshots: journal.listSnapshots(20),
+      };
+      return {
+        content: [{ type: 'text', text: JSON.stringify(bundle, null, 2) }],
+        structuredContent: bundle,
+      };
+    }
+  );
+
+  server.registerTool(
+    'get_recording_status',
+    {
+      title: 'Get Recording Status',
+      description: 'Reports opt-in storage status, integrity, retention, and recording counts.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({}),
+    },
+    async () => {
+      const status = journal
+        ? journal.status()
+        : {
+            enabled: false,
+            db_path: config.storage.dbPath,
+            event_count: 0,
+            snapshot_count: 0,
+            gap_count: 0,
+            integrity: 'ok' as const,
+            db_bytes: 0,
+            max_db_bytes: config.storage.maxDbBytes,
+            retention_days: config.storage.retentionDays,
+          };
+      return {
+        content: [{ type: 'text', text: JSON.stringify(status, null, 2) }],
+        structuredContent: status,
+      };
+    }
+  );
+
+  server.registerTool(
+    'delete_recorded_data',
+    {
+      title: 'Delete Recorded Data',
+      description: 'Deletes all opt-in events, snapshots, and recording gaps from local storage.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({ confirm: z.literal(true) }),
+    },
+    async ({ confirm }) => {
+      if (!confirm || !journal) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text', text: 'Recorded data deletion is unavailable or not confirmed.' },
+          ],
+        };
+      }
+      journal.deleteAll();
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ deleted: true }, null, 2) }],
+        structuredContent: { deleted: true },
       };
     }
   );
@@ -370,10 +622,18 @@ async function main() {
   const opts = resolveDockerOptions(config);
   const engine = createDockerodeEngine(opts);
   await engine.ping();
-
-  const server = createMcpServer(engine, config);
+  const journal = config.storage.recordEvents
+    ? new DockChronicleJournal(config.storage)
+    : undefined;
+  const server = createMcpServer(engine, config, journal);
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  const close = async () => {
+    journal?.close();
+    await engine.close();
+  };
+  process.once('SIGINT', () => void close());
+  process.once('SIGTERM', () => void close());
 }
 
 main().catch((err) => {

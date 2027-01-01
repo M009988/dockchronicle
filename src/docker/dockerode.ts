@@ -12,9 +12,11 @@ import type {
   ContainerInspection,
   DockerEnvironment,
   DockerEvent,
+  DockerEventCollection,
   ResourceSample,
   LogOptions,
   LogOutput,
+  DockerMount,
 } from '../models/index.js';
 import { DockerEngineError, type DockerEngine, type DockerApiNegotiation } from './engine.js';
 import {
@@ -75,6 +77,102 @@ export function normalizeContainerInfo(raw: unknown): ContainerSummary {
   };
 }
 
+function normalizeMountType(value: unknown): DockerMount['type'] {
+  if (
+    value === 'volume' ||
+    value === 'tmpfs' ||
+    value === 'npipe' ||
+    value === 'cluster' ||
+    value === 'image'
+  ) {
+    return value;
+  }
+  return 'bind';
+}
+
+function parseBindSpec(spec: string): { source: string; destination: string; mode?: string } {
+  const windows = /^([A-Za-z]:[\\/].*?):((?:[A-Za-z]:[\\/]|\/|\\\\).*?)(?::([^:]+))?$/.exec(spec);
+  if (windows) {
+    return {
+      source: windows[1],
+      destination: windows[2],
+      mode: windows[3],
+    };
+  }
+
+  const parts = spec.split(':');
+  if (parts.length < 2) {
+    return { source: spec, destination: spec };
+  }
+  return {
+    source: parts[0],
+    destination: parts[1],
+    mode: parts.length > 2 ? parts.slice(2).join(',') : undefined,
+  };
+}
+
+function normalizeInspectionMounts(rawMounts: unknown, bindSpecs: unknown): DockerMount[] {
+  const mounts: DockerMount[] = [];
+  if (Array.isArray(rawMounts)) {
+    for (const raw of rawMounts) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const mount = raw as Record<string, unknown>;
+      const type = normalizeMountType(mount.Type);
+      const source =
+        typeof mount.Source === 'string'
+          ? mount.Source
+          : typeof mount.Name === 'string'
+            ? mount.Name
+            : '';
+      const destination = typeof mount.Destination === 'string' ? mount.Destination : '';
+      if (!destination) continue;
+      const readOnly =
+        typeof mount.RW === 'boolean'
+          ? !mount.RW
+          : typeof mount.ReadOnly === 'boolean'
+            ? mount.ReadOnly
+            : false;
+      const mode = typeof mount.Mode === 'string' ? mount.Mode : undefined;
+      const propagation = typeof mount.Propagation === 'string' ? mount.Propagation : undefined;
+      mounts.push({
+        type,
+        source,
+        destination,
+        read_write: !readOnly,
+        read_only: readOnly,
+        mode,
+        propagation,
+        name: typeof mount.Name === 'string' ? mount.Name : undefined,
+        driver: typeof mount.Driver === 'string' ? mount.Driver : undefined,
+        consistency: typeof mount.Consistency === 'string' ? mount.Consistency : undefined,
+      });
+    }
+  }
+
+  if (mounts.length === 0 && Array.isArray(bindSpecs)) {
+    for (const spec of bindSpecs) {
+      if (typeof spec !== 'string') continue;
+      const parsed = parseBindSpec(spec);
+      const modeParts = parsed.mode?.split(',') ?? [];
+      const readOnly = modeParts.includes('ro');
+      const propagation = modeParts.find((mode) =>
+        ['private', 'rprivate', 'shared', 'rshared', 'slave', 'rslave'].includes(mode)
+      );
+      mounts.push({
+        type: 'bind',
+        source: parsed.source,
+        destination: parsed.destination,
+        read_write: !readOnly,
+        read_only: readOnly,
+        mode: parsed.mode,
+        propagation,
+      });
+    }
+  }
+
+  return mounts;
+}
+
 export function normalizeContainerInspect(raw: unknown): ContainerInspection {
   const rr = raw as Record<string, unknown>;
   const state = (rr.State as Record<string, unknown> | undefined) ?? {};
@@ -100,6 +198,7 @@ export function normalizeContainerInspect(raw: unknown): ContainerInspection {
       started_at: typeof state.StartedAt === 'string' ? state.StartedAt : undefined,
     },
     restart_count: typeof rr.RestartCount === 'number' ? rr.RestartCount : undefined,
+    mounts: normalizeInspectionMounts(rr.Mounts, hostConfig.Binds),
     host_config: {
       restart_policy: restartPolicy
         ? {
@@ -229,6 +328,117 @@ export function demuxDockerLogBuffer(buffer: Buffer): string {
 
   if (!looksMultiplexed || offset !== buffer.length) return buffer.toString('utf-8');
   return parts.join('');
+}
+
+async function collectDockerLogStream(
+  value: Buffer | NodeJS.ReadableStream,
+  maxLines: number,
+  maxBytes: number,
+  timeoutMs = 5000
+): Promise<{
+  text: string;
+  truncated: boolean;
+  complete: boolean;
+  reason: 'complete' | 'truncated' | 'timeout' | 'error' | 'close';
+}> {
+  if (Buffer.isBuffer(value)) {
+    const text = demuxDockerLogBuffer(value);
+    const bounded = boundWithNotice(text, maxLines, maxBytes);
+    return {
+      text: bounded.output,
+      truncated: bounded.truncated,
+      complete: !bounded.truncated,
+      reason: bounded.truncated ? 'truncated' : 'complete',
+    };
+  }
+
+  return new Promise((resolve) => {
+    const decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
+    const kept: string[] = [];
+    let pending = '';
+    let bytes = 0;
+    let truncated = false;
+    let settled = false;
+
+    const finish = (
+      reason: 'complete' | 'truncated' | 'timeout' | 'error' | 'close' = 'complete'
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (pending) appendText(pending);
+      const text = kept.join('\n');
+      const bounded = truncated
+        ? `${text}\n... [output bounded: ${kept.length} lines, ${bytes} bytes; truncated]`
+        : text;
+      resolve({
+        text: bounded,
+        truncated,
+        complete: reason === 'complete',
+        reason: truncated && reason === 'complete' ? 'truncated' : reason,
+      });
+    };
+
+    const appendText = (text: string) => {
+      if (truncated) return;
+      const lineBytes = Buffer.byteLength(text, 'utf8');
+      if (kept.length >= maxLines || bytes + lineBytes > maxBytes) {
+        truncated = true;
+        return;
+      }
+      kept.push(text);
+      bytes += lineBytes;
+      if (bytes >= maxBytes) truncated = true;
+    };
+
+    const consume = (chunk: Buffer | string) => {
+      if (settled) return;
+      const decoded = decoder.decode(typeof chunk === 'string' ? Buffer.from(chunk) : chunk, {
+        stream: true,
+      });
+      pending += decoded;
+      const parts = pending.split('\n');
+      pending = parts.pop() ?? '';
+      for (const part of parts) {
+        appendText(redactLogLine(part));
+        if (truncated) {
+          try {
+            (value as unknown as { destroy(): void }).destroy();
+          } catch {}
+          finish();
+          return;
+        }
+      }
+      if (Buffer.byteLength(pending, 'utf8') > maxBytes) {
+        truncated = true;
+        try {
+          (value as unknown as { destroy(): void }).destroy();
+        } catch {}
+        finish();
+      }
+    };
+
+    const timer: NodeJS.Timeout = setTimeout(() => {
+      truncated = true;
+      try {
+        (value as unknown as { destroy(): void }).destroy();
+      } catch {}
+      finish('timeout');
+    }, timeoutMs);
+    timer.unref?.();
+
+    value.on('data', consume);
+    value.on('end', () => {
+      const remaining = decoder.decode();
+      if (remaining) pending += remaining;
+      finish(truncated ? 'truncated' : 'complete');
+    });
+    value.on('close', () => finish(truncated ? 'truncated' : 'close'));
+    value.on('error', () => {
+      truncated = true;
+      finish('error');
+    });
+  });
 }
 
 function toDockerEventTimestamp(value: string | undefined): number | undefined {
@@ -405,24 +615,25 @@ export class DockerodeEngine implements DockerEngine {
     const tail = opts?.tail ?? 100;
     const since = opts?.since;
 
-    const raw: Buffer = await container.logs({
+    const raw = (await container.logs({
       stdout: true,
       stderr: true,
       tail,
       since,
-      follow: false,
+      follow: true,
       timestamps: true,
-    });
+    })) as Buffer | NodeJS.ReadableStream;
 
-    let text = demuxDockerLogBuffer(raw);
-    text = text.split('\n').map(redactLogLine).join('\n');
-    const bounded = boundWithNotice(text, maxLines, maxBytes);
+    const collected = await collectDockerLogStream(raw, maxLines, maxBytes, 5000);
+    const text = collected.text;
     return {
       container_id: id,
-      logs: bounded.output,
-      truncated: bounded.truncated,
-      lines: bounded.output === '' ? 0 : bounded.output.split('\n').length,
-      bytes: new TextEncoder().encode(bounded.output).length,
+      logs: text,
+      truncated: collected.truncated,
+      complete: collected.complete,
+      reason: collected.reason,
+      lines: text === '' ? 0 : text.split('\n').length,
+      bytes: new TextEncoder().encode(text).length,
       since,
       tail,
     };
@@ -432,7 +643,7 @@ export class DockerodeEngine implements DockerEngine {
     since?: string;
     until?: string;
     limit?: number;
-  }): Promise<DockerEvent[]> {
+  }): Promise<DockerEventCollection> {
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
     const stream = await this.docker.getEvents({
       since: toDockerEventTimestamp(opts?.since),
@@ -442,16 +653,59 @@ export class DockerodeEngine implements DockerEngine {
     return new Promise((resolve, reject) => {
       const collected: DockerEvent[] = [];
       const limit = opts?.limit ?? 200;
+      const maxFrameBytes = 64 * 1024;
+      const maxAccumulatedBytes = 1024 * 1024;
+      let accumulatedBytes = 0;
+      let droppedFrames = 0;
+      let droppedEvents = 0;
       let frameBuffer = '';
       let settled = false;
-      const finish = () => {
+      let ended = false;
+      const finish = (
+        reason: DockerEventCollection['reason'] = 'complete',
+        complete = reason === 'complete'
+      ) => {
         if (settled) return;
         settled = true;
-        resolve(collected.slice(0, limit));
+        if (timer) clearTimeout(timer);
+        resolve({
+          events: collected.slice(0, limit),
+          complete,
+          dropped_frames: droppedFrames,
+          dropped_events: droppedEvents,
+          reason,
+          max_events: limit,
+          accumulated_bytes: accumulatedBytes,
+        });
       };
+      const timer = setTimeout(() => {
+        try {
+          (stream as unknown as { destroy(): void }).destroy();
+        } catch {}
+        finish('timeout', false);
+      }, 5000);
+      timer.unref?.();
 
       stream.on('data', (chunk: Buffer | string) => {
-        frameBuffer += chunk.toString('utf-8');
+        if (settled) return;
+        const chunkText = chunk.toString('utf-8');
+        const chunkBytes = Buffer.byteLength(chunkText, 'utf8');
+        accumulatedBytes += chunkBytes;
+        if (accumulatedBytes > maxAccumulatedBytes) {
+          droppedEvents += 1;
+          try {
+            (stream as unknown as { destroy(): void }).destroy();
+          } catch {}
+          finish('limit', false);
+          return;
+        }
+        if (chunkBytes > maxFrameBytes || frameBuffer.length + chunkText.length > maxFrameBytes) {
+          droppedFrames += 1;
+          droppedEvents += 1;
+          frameBuffer = '';
+          return;
+        }
+        frameBuffer += chunkText;
         const frames = frameBuffer.split(/\r?\n/);
         frameBuffer = frames.pop() ?? '';
         for (const frame of frames) {
@@ -461,38 +715,45 @@ export class DockerodeEngine implements DockerEngine {
             const parsed = JSON.parse(text) as Record<string, unknown>;
             collected.push(normalizeDockerEvent(parsed));
           } catch {
-            // Ignore unparseable event frames.
+            droppedFrames += 1;
+            droppedEvents += 1;
           }
           if (collected.length >= limit) {
             (stream as unknown as { destroy(): void }).destroy();
-            finish();
+            finish('limit', false);
             return;
           }
         }
       });
 
       stream.on('end', () => {
+        ended = true;
         if (frameBuffer.trim()) {
-          try {
-            collected.push(
-              normalizeDockerEvent(JSON.parse(frameBuffer.trim()) as Record<string, unknown>)
-            );
-          } catch {
-            // Ignore an incomplete trailing event frame.
+          if (frameBuffer.length > maxFrameBytes) {
+            droppedFrames += 1;
+            droppedEvents += 1;
+          } else {
+            try {
+              collected.push(
+                normalizeDockerEvent(JSON.parse(frameBuffer.trim()) as Record<string, unknown>)
+              );
+            } catch {
+              droppedFrames += 1;
+              droppedEvents += 1;
+            }
           }
         }
-        finish();
+        finish('complete', true);
       });
-      stream.on('error', (err) => reject(err));
-      const timer = setTimeout(() => {
-        try {
-          (stream as unknown as { destroy(): void }).destroy();
-        } catch {}
-        finish();
-      }, 5000).unref?.();
+      stream.on('error', (_err) => {
+        if (settled) return;
+        reject(
+          new DockerEngineError('Docker event stream interrupted', 'EVENT_STREAM_INTERRUPTED')
+        );
+      });
       stream.on('close', () => {
         clearTimeout(timer);
-        finish();
+        if (!ended && !settled) finish('close', false);
       });
     });
   }

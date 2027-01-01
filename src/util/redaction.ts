@@ -71,7 +71,10 @@ export function redactCredentials(value: string): string {
       return match.slice(0, colon + 1) + '"[REDACTED]"';
     }
   );
-  return jsonRedacted.replace(CREDENTIAL_RE, (match) => {
+  const authorizationRedacted = jsonRedacted
+    .replace(/\b((?:proxy-)?authorization)\s*:\s*(?:basic|bearer)\s+[^\s,;]+/gi, '$1: [REDACTED]')
+    .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9+/=_.-]+/gi, '$1 [REDACTED]');
+  return authorizationRedacted.replace(CREDENTIAL_RE, (match) => {
     const separatorIdx = match.search(/[:=]/);
     if (separatorIdx === -1) return '[REDACTED]';
     return match.slice(0, separatorIdx + 1) + ' [REDACTED]';

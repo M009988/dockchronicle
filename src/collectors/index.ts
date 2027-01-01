@@ -9,6 +9,7 @@ import type {
   ContainerSummary,
   ContainerInspection,
   DockerEvent,
+  DockerEventCollection,
   ResourceSample,
   LogOptions,
   LogOutput,
@@ -48,7 +49,7 @@ export async function collectContainerLogs(
 export async function collectRecentEvents(
   engine: DockerEngine,
   opts?: { since?: string; until?: string; limit?: number }
-): Promise<DockerEvent[]> {
+): Promise<DockerEventCollection> {
   return engine.recentEvents(opts);
 }
 

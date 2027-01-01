@@ -43,18 +43,33 @@ export async function collectTopology(
     edges.push({ source, target, relationship, observed_via: observedVia });
   }
 
+  const inspections = new Map<string, ContainerInspection>();
+  const skippedContainers: Array<{ container_id: string; reason: string }> = [];
+  const concurrency = 8;
+  for (let index = 0; index < containers.length; index += concurrency) {
+    const batch = containers.slice(index, index + concurrency);
+    await Promise.all(
+      batch.map(async (container) => {
+        try {
+          inspections.set(container.id, await engine.inspectContainer(container.id));
+        } catch (error) {
+          skippedContainers.push({
+            container_id: container.id,
+            reason:
+              error instanceof Error ? error.message.slice(0, 256) : 'Container inspection failed',
+          });
+        }
+      })
+    );
+  }
+
   for (const c of containers) {
     addNode(node(c.id, 'container', c.short_id || c.id));
     addNode(node(c.image, 'image', c.image));
     addEdge(c.id, c.image, 'container-uses-image', 'docker:container:list');
 
-    let insp: ContainerInspection;
-    try {
-      insp = await engine.inspectContainer(c.id);
-    } catch {
-      // If inspect fails, still record the container→image edge observed at list time.
-      continue;
-    }
+    const insp = inspections.get(c.id);
+    if (!insp) continue;
 
     // container→network relationships (observed via NetworkSettings.Networks)
     const nets = insp.network_settings?.networks;
@@ -67,13 +82,14 @@ export async function collectTopology(
       }
     }
 
-    // container→volume relationships (observed via HostConfig.Binds / Mounts)
-    const binds = insp.host_config?.binds ?? [];
-    for (const bind of binds) {
-      const parts = bind.split(':');
-      const source = parts[0];
-      addNode(node(source, 'volume', source));
-      addEdge(c.id, source, 'container-mounts', 'docker:container:inspect');
+    // container→mount relationships (observed via normalized top-level Mounts / binds)
+    const mounts = insp.mounts ?? [];
+    for (const mount of mounts) {
+      const source =
+        mount.type === 'volume' ? (mount.name ?? mount.source) : mount.source || mount.destination;
+      if (!source) continue;
+      addNode(node(source, mount.type === 'volume' ? 'volume' : 'volume', source));
+      addEdge(c.id, source, `container-mounts-${mount.type}`, 'docker:container:inspect');
     }
 
     // container→published port (observed via NetworkSettings.Ports)
@@ -121,5 +137,18 @@ export async function collectTopology(
     }
   }
 
-  return { nodes, edges };
+  const coverage =
+    skippedContainers.length === 0
+      ? 'complete'
+      : inspections.size === 0
+        ? 'unavailable'
+        : 'partial';
+  skippedContainers.sort((left, right) => left.container_id.localeCompare(right.container_id));
+  return {
+    nodes,
+    edges,
+    coverage,
+    containers_scanned: inspections.size,
+    containers_skipped: skippedContainers,
+  };
 }

@@ -8,6 +8,8 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 export type SecurityProfile = 'local-direct' | 'hardened';
 
@@ -38,11 +40,19 @@ export interface OutputBounds {
   maxEventLines: number;
 }
 
+export interface StorageConfig {
+  recordEvents: boolean;
+  dbPath: string;
+  retentionDays: number;
+  maxDbBytes: number;
+}
+
 export interface DockChronicleConfig {
   endpoint: DockerEndpointConfig;
   securityProfile: SecurityProfile;
   requestTimeoutMs: number;
   bounds: OutputBounds;
+  storage: StorageConfig;
 }
 
 export const defaultConfig: DockChronicleConfig = {
@@ -50,6 +60,12 @@ export const defaultConfig: DockChronicleConfig = {
   securityProfile: 'local-direct',
   requestTimeoutMs: 10_000,
   bounds: { maxLogLines: 200, maxLogBytes: 64 * 1024, maxEventLines: 200 },
+  storage: {
+    recordEvents: false,
+    dbPath: join(homedir(), '.local', 'share', 'dockchronicle', 'dockchronicle.db'),
+    retentionDays: 30,
+    maxDbBytes: 256 * 1024 * 1024,
+  },
 };
 
 function hasRemoteTcp(endpoint: DockerEndpointConfig): boolean {
@@ -166,6 +182,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DockChronicleC
           'DOCKCHRONICLE_MAX_EVENT_LINES'
         ),
         500
+      ),
+    },
+    storage: {
+      recordEvents: env.DOCKCHRONICLE_RECORD_EVENTS === '1',
+      dbPath:
+        env.DOCKCHRONICLE_DB_PATH ??
+        join(homedir(), '.local', 'share', 'dockchronicle', 'dockchronicle.db'),
+      retentionDays: positiveInteger(
+        env.DOCKCHRONICLE_RETENTION_DAYS,
+        defaultConfig.storage.retentionDays,
+        'DOCKCHRONICLE_RETENTION_DAYS'
+      ),
+      maxDbBytes: positiveInteger(
+        env.DOCKCHRONICLE_MAX_DB_BYTES,
+        defaultConfig.storage.maxDbBytes,
+        'DOCKCHRONICLE_MAX_DB_BYTES'
       ),
     },
   };

@@ -84,6 +84,64 @@ describe('Docker normalization', () => {
     expect(inspection.config?.labels?.connection).not.toContain('supersecret');
   });
 
+  it('normalizes top-level bind and volume mounts', () => {
+    const inspection = normalizeContainerInspect({
+      Id: 'container-123',
+      Name: '/api',
+      Mounts: [
+        {
+          Type: 'bind',
+          Source: '/var/run/docker.sock',
+          Destination: '/var/run/docker.sock',
+          RW: true,
+          Propagation: 'rprivate',
+        },
+        {
+          Type: 'volume',
+          Name: 'api-data',
+          Source: '/var/lib/docker/volumes/api-data/_data',
+          Destination: '/data',
+          RW: false,
+          Propagation: '',
+        },
+      ],
+      HostConfig: {
+        Binds: ['/unused:/unused:rw'],
+      },
+    });
+
+    expect(inspection.mounts).toHaveLength(2);
+    expect(inspection.mounts?.[0]).toMatchObject({
+      type: 'bind',
+      source: '/var/run/docker.sock',
+      destination: '/var/run/docker.sock',
+      read_write: true,
+      read_only: false,
+    });
+    expect(inspection.mounts?.[1]).toMatchObject({
+      type: 'volume',
+      name: 'api-data',
+      destination: '/data',
+      read_only: true,
+    });
+  });
+
+  it('falls back to HostConfig.Binds and parses Windows paths', () => {
+    const inspection = normalizeContainerInspect({
+      Id: 'container-123',
+      Name: '/api',
+      HostConfig: {
+        Binds: ['C:\\data:D:\\cache:rw'],
+      },
+    });
+    expect(inspection.mounts?.[0]).toMatchObject({
+      type: 'bind',
+      source: 'C:\\data',
+      destination: 'D:\\cache',
+      read_write: true,
+    });
+  });
+
   it('redacts health-check commands and Docker event attributes', () => {
     const inspection = normalizeContainerInspect({
       Id: 'container-123',

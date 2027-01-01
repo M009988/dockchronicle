@@ -44,6 +44,36 @@ describe('runtime security audit', () => {
     expect(findings.map((finding) => finding.rule)).not.toContain('docker-socket-mount');
   });
 
+  it('detects Docker socket exposure from normalized top-level mounts', () => {
+    const inspection = {
+      id: 'container-999',
+      name: 'mounted',
+      image: 'mounted:latest',
+      state: { status: 'running', running: true, paused: false, restarting: false },
+      mounts: [
+        {
+          type: 'bind',
+          source: '/var/run/docker.sock',
+          destination: '/var/run/docker.sock',
+          read_write: true,
+          read_only: false,
+        },
+      ],
+      host_config: {
+        binds: undefined,
+        memory: 100,
+        cpu_quota: 10000,
+        readonly_rootfs: true,
+        pids_limit: 100,
+      },
+      config: { user: '10001', healthcheck: { test: ['CMD', 'true'] } },
+      network_settings: { ports: {} },
+    } as ContainerInspection;
+
+    const findings = auditContainerSecurity([{ inspection }]);
+    expect(findings.map((finding) => finding.rule)).toContain('docker-socket-mount');
+  });
+
   it('finds unconfined security profiles, host namespaces, devices, and unlimited PIDs', () => {
     const inspection = {
       id: 'container-789',

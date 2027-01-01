@@ -69,7 +69,7 @@ Defined once with Zod v4 schemas (runtime validation) and derived TypeScript typ
 
 ### Layer 4 — Local storage (SQLite, phase 2)
 
-- `better-sqlite3`. Explicit opt-in recording. Configurable retention and size limits.
+- `node:sqlite` (Node.js 22.12+). Explicit opt-in recording. Configurable retention and size limits.
 - Persists only allowlisted, normalized event fields. No raw logs, no env values by default.
 - Marks recording gaps on stream disconnect/reconnect. Bounded exponential backoff reconnect.
 - Clear local data deletion method.

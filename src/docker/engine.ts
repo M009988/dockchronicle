@@ -12,7 +12,7 @@ import type {
   ContainerSummary,
   ContainerInspection,
   DockerEnvironment,
-  DockerEvent,
+  DockerEventCollection,
   ResourceSample,
   LogOptions,
   LogOutput,
@@ -62,7 +62,11 @@ export interface DockerEngine {
   containerLogs(id: string, opts?: LogOptions): Promise<LogOutput>;
 
   /** Get recent Docker events (bounded, from the live stream or history). */
-  recentEvents(opts?: { since?: string; until?: string; limit?: number }): Promise<DockerEvent[]>;
+  recentEvents(opts?: {
+    since?: string;
+    until?: string;
+    limit?: number;
+  }): Promise<DockerEventCollection>;
 
   /** Sample container CPU/memory resources (one-shot /stats read). */
   sampleResources(id: string): Promise<ResourceSample>;

@@ -39,15 +39,32 @@ export const EvidenceRecordSchema = z.object({
   timestamp: z.string().datetime({ offset: true }),
   payload: z.unknown(), // redacted, allowlisted payload
   retention_tag: z.string().optional(),
+  object_id: z.string().optional(),
+  redaction_status: z.enum(['none', 'redacted', 'sanitized']).optional(),
+  collection_status: z.enum(['complete', 'partial', 'failed', 'unavailable']).optional(),
+  limitations: z.array(z.string()).optional(),
 });
 export type EvidenceRecord = z.infer<typeof EvidenceRecordSchema>;
 
-export function makeEvidenceRecord(source: string, payload: unknown): EvidenceRecord {
+export function makeEvidenceRecord(
+  source: string,
+  payload: unknown,
+  metadata?: {
+    objectId?: string;
+    redactionStatus?: EvidenceRecord['redaction_status'];
+    collectionStatus?: EvidenceRecord['collection_status'];
+    limitations?: string[];
+  }
+): EvidenceRecord {
   return {
     evidence_id: crypto.randomUUID(),
     source,
     timestamp: new Date().toISOString(),
     payload,
+    object_id: metadata?.objectId,
+    redaction_status: metadata?.redactionStatus,
+    collection_status: metadata?.collectionStatus,
+    limitations: metadata?.limitations,
   };
 }
 
@@ -88,6 +105,21 @@ export const MountSummarySchema = z.object({
 });
 export type MountSummary = z.infer<typeof MountSummarySchema>;
 
+export const DockerMountSchema = z.object({
+  type: z.enum(['bind', 'volume', 'tmpfs', 'npipe', 'cluster', 'image']),
+  source: z.string(),
+  destination: z.string(),
+  read_write: z.boolean(),
+  read_only: z.boolean(),
+  mode: z.string().optional(),
+  propagation: z.string().optional(),
+  name: z.string().optional(),
+  driver: z.string().optional(),
+  consistency: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+export type DockerMount = z.infer<typeof DockerMountSchema>;
+
 export const ContainerSummarySchema = z.object({
   id: z.string(),
   short_id: z.string(),
@@ -123,6 +155,7 @@ export const ContainerInspectionSchema = z.object({
     started_at: z.string().optional(),
   }),
   restart_count: z.number().optional(),
+  mounts: z.array(DockerMountSchema).optional(),
   host_config: z
     .object({
       restart_policy: z
@@ -195,6 +228,17 @@ export const DockerEventSchema = z.object({
 });
 export type DockerEvent = z.infer<typeof DockerEventSchema>;
 
+export const DockerEventCollectionSchema = z.object({
+  events: z.array(DockerEventSchema),
+  complete: z.boolean(),
+  dropped_frames: z.number(),
+  dropped_events: z.number(),
+  reason: z.enum(['complete', 'limit', 'timeout', 'interrupted', 'malformed', 'close']).optional(),
+  max_events: z.number(),
+  accumulated_bytes: z.number(),
+});
+export type DockerEventCollection = z.infer<typeof DockerEventCollectionSchema>;
+
 // ---------------------------------------------------------------------------
 // Resource sample
 // ---------------------------------------------------------------------------
@@ -222,6 +266,8 @@ export const LogOutputSchema = z.object({
   container_id: z.string(),
   logs: z.string(),
   truncated: z.boolean(),
+  complete: z.boolean().optional(),
+  reason: z.enum(['complete', 'truncated', 'timeout', 'error', 'close']).optional(),
   lines: z.number(),
   bytes: z.number(),
   since: z.string().optional(),
@@ -259,6 +305,16 @@ export type RuntimeEdge = z.infer<typeof RuntimeEdgeSchema>;
 export const RuntimeTopologySchema = z.object({
   nodes: z.array(RuntimeNodeSchema),
   edges: z.array(RuntimeEdgeSchema),
+  coverage: z.enum(['complete', 'partial', 'unavailable']).optional(),
+  containers_scanned: z.number().optional(),
+  containers_skipped: z
+    .array(
+      z.object({
+        container_id: z.string(),
+        reason: z.string(),
+      })
+    )
+    .optional(),
 });
 export type RuntimeTopology = z.infer<typeof RuntimeTopologySchema>;
 
@@ -300,6 +356,7 @@ export const IncidentReportSchema = z.object({
   generated_at: z.string().datetime({ offset: true }),
   findings: z.array(DiagnosticFindingSchema),
   evidence: z.array(EvidenceRecordSchema),
+  event_collection: DockerEventCollectionSchema.optional(),
 });
 export type IncidentReport = z.infer<typeof IncidentReportSchema>;
 
@@ -316,6 +373,27 @@ export const SecurityFindingSchema = z.object({
 });
 export type SecurityFinding = z.infer<typeof SecurityFindingSchema>;
 
+export const EnvironmentSnapshotSchema = z.object({
+  snapshot_id: z.string().uuid(),
+  captured_at: z.string().datetime({ offset: true }),
+  payload: z.unknown(),
+});
+export type EnvironmentSnapshot = z.infer<typeof EnvironmentSnapshotSchema>;
+
+export const SnapshotChangeSchema = z.object({
+  path: z.string(),
+  base: z.unknown().optional(),
+  comparison: z.unknown().optional(),
+});
+export type SnapshotChange = z.infer<typeof SnapshotChangeSchema>;
+
+export const SnapshotDiffSchema = z.object({
+  base_snapshot_id: z.string().uuid(),
+  comparison_snapshot_id: z.string().uuid(),
+  changes: z.array(SnapshotChangeSchema),
+});
+export type SnapshotDiff = z.infer<typeof SnapshotDiffSchema>;
+
 // ---------------------------------------------------------------------------
 // Validation helpers
 // ---------------------------------------------------------------------------
@@ -331,6 +409,9 @@ export function validateContainerInspection(value: unknown): ContainerInspection
 }
 export function validateDockerEvent(value: unknown): DockerEvent {
   return DockerEventSchema.parse(value);
+}
+export function validateDockerEventCollection(value: unknown): DockerEventCollection {
+  return DockerEventCollectionSchema.parse(value);
 }
 export function validateResourceSample(value: unknown): ResourceSample {
   return ResourceSampleSchema.parse(value);

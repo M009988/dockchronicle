@@ -97,4 +97,28 @@ describe('Phase 1 diagnostic rules', () => {
     );
     expect(finding?.confidence).toBe('likely');
   });
+
+  it('uses actual evidence IDs and never assigns unrelated evidence', () => {
+    const finding = ruleConfirmedOom(
+      {
+        containerId: 'container-123',
+        now: '2027-01-01T00:00:00.000Z',
+        inspectionEvidenceId: '67c5e6d4-7ed7-4c1e-9201-ef29dfb5e001',
+        eventEvidenceId: '67c5e6d4-7ed7-4c1e-9201-ef29dfb5e002',
+      },
+      inspection({
+        state: {
+          status: 'exited',
+          running: false,
+          paused: false,
+          restarting: false,
+          oom_killed: true,
+          exit_code: 137,
+        },
+      }),
+      [{ type: 'container', action: 'oom', attributes: {} }]
+    );
+    expect(finding?.evidence_ids).toContain('67c5e6d4-7ed7-4c1e-9201-ef29dfb5e001');
+    expect(finding?.evidence_ids).toContain('67c5e6d4-7ed7-4c1e-9201-ef29dfb5e002');
+  });
 });

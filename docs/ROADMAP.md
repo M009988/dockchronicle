@@ -29,12 +29,11 @@
 
 ## Phase 2 — Opt-in SQLite event recording, retention, snapshots
 
-- SQLite (`better-sqlite3`) local event journal; explicit opt-in recording.
-- Allowlisted normalized event fields only; no raw logs; no env values by default.
-- Configurable retention + storage limits; enforced at write time.
-- Recording gaps marked on stream disconnect/reconnect; bounded exponential backoff reconnect.
-- `capture_environment_snapshot`, `compare_environment_snapshots`, `export_diagnostic_bundle` tools.
-- Clear local data deletion method.
+- **Implemented:** `node:sqlite` local event journal; explicit opt-in recording.
+- **Implemented:** allowlisted normalized event fields; no raw logs or env values.
+- **Implemented:** configurable retention and database size limits.
+- **Implemented:** `capture_environment_snapshot`, `compare_environment_snapshots`, `export_diagnostic_bundle`, `get_recording_status`, and `delete_recorded_data` tools.
+- **Partial:** recording-gap reporting is implemented for bounded event collection; reconnect backoff remains future work.
 
 ## Phase 3 — Incident correlation, topology, security auditing
 

@@ -96,26 +96,42 @@ export function auditContainerSecurity(
         )
       );
     }
-    const sensitiveMounts =
-      host?.binds?.filter((bind) => {
-        const [source, destination, mode = 'rw'] = bind.split(':');
-        const sensitive =
-          source === '/' ||
-          ['/proc', '/sys', '/dev', '/etc', '/boot', '/var/run', '/run', '/root', '/home'].includes(
-            source
-          ) ||
-          ['/proc', '/sys', '/dev', '/etc', '/boot', '/var/run', '/run', '/root', '/home'].some(
-            (root) => destination?.startsWith(`${root}/`) || destination === root
-          );
-        return sensitive && !mode.split(',').includes('ro');
-      }) ?? [];
+    const mounts =
+      inspection.mounts ??
+      (host?.binds ?? []).map((bind) => {
+        const parts = bind.split(':');
+        const mode = parts.length > 2 ? parts.slice(2).join(',') : undefined;
+        return {
+          type: 'bind' as const,
+          source: parts[0] ?? '',
+          destination: parts[1] ?? parts[0] ?? '',
+          read_write: !mode?.split(',').includes('ro'),
+          read_only: mode?.split(',').includes('ro') ?? false,
+          mode,
+        };
+      });
+    const sensitiveMounts = mounts.filter((mount) => {
+      const source = mount.source;
+      const destination = mount.destination;
+      const sensitive =
+        source === '/' ||
+        ['/proc', '/sys', '/dev', '/etc', '/boot', '/var/run', '/run', '/root', '/home'].includes(
+          source
+        ) ||
+        ['/proc', '/sys', '/dev', '/etc', '/boot', '/var/run', '/run', '/root', '/home'].some(
+          (root) => destination?.startsWith(`${root}/`) || destination === root
+        );
+      return sensitive && !mount.read_only;
+    });
     if (sensitiveMounts.length > 0) {
       findings.push(
         finding(
           ctx,
           'sensitive-host-mount',
           'high',
-          `HostConfig.Binds includes writable sensitive mounts: ${sensitiveMounts.join(', ')}`,
+          `Normalized mounts include writable sensitive mounts: ${sensitiveMounts
+            .map((mount) => `${mount.source}:${mount.destination}`)
+            .join(', ')}`,
           'A bind mount exposes host-sensitive paths or devices to the container.',
           'Remove broad host mounts; use read-only, least-privilege mounts for only the required files.'
         )
@@ -265,9 +281,11 @@ export function auditContainerSecurity(
       );
     }
     if (
-      host?.binds?.some((bind) => {
-        const source = bind.split(':')[0];
-        return /(^|\/)(docker\.sock|containerd\.sock)$/.test(source);
+      mounts.some((mount) => {
+        const runtimeSocket =
+          /(^|\/)(docker\.sock|containerd\.sock|podman\.sock|crio\.sock)$/.test(mount.source) ||
+          /(^|\/)(docker\.sock|containerd\.sock|podman\.sock|crio\.sock)$/.test(mount.destination);
+        return runtimeSocket;
       })
     ) {
       findings.push(

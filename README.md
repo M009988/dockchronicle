@@ -23,9 +23,13 @@ DockChronicle provides:
 - **Bounded observability** — ANSI removal, credential redaction, line limits, byte limits, and event limits
 - **Reusable core** — the same Docker engine and collectors power MCP and CLI surfaces
 
+## Implemented Persistence
+
+Persistent event history and configuration snapshots are opt-in through `DOCKCHRONICLE_RECORD_EVENTS=1`. Recording stores allowlisted event fields and normalized snapshots only; it does not store raw logs or environment values.
+
 ## Planned Features
 
-Persistent event history, SQLite retention, configuration snapshots/drift comparison, diagnostic bundle export, the full security auditor, advanced incident correlation, watch mode, and MCP Apps are roadmap work and are not currently implemented. See [the roadmap](docs/ROADMAP.md).
+Advanced incident correlation, long-term watch mode, and MCP Apps remain roadmap work. See [the roadmap](docs/ROADMAP.md).
 
 ## Quick start
 
@@ -49,6 +53,11 @@ dockchronicle-cli logs api --tail 100 --max-lines 200
 dockchronicle-cli incident api
 dockchronicle-cli topology --all
 dockchronicle-cli audit --all
+DOCKCHRONICLE_RECORD_EVENTS=1 dockchronicle-cli snapshot
+dockchronicle-cli diff <base-snapshot-id> <comparison-snapshot-id>
+dockchronicle-cli bundle --limit 200
+dockchronicle-cli recording
+dockchronicle-cli delete-recorded --confirm
 ```
 
 All CLI output is JSON.
@@ -241,6 +250,11 @@ After editing either configuration, restart the MCP client and run `npm run buil
 | `map_runtime_topology` | Observed runtime relationship graph |
 | `investigate_container_incident` | Evidence-backed incident report |
 | `audit_runtime_security` | Runtime configuration security review |
+| `capture_environment_snapshot` | Captures a normalized, allowlisted environment snapshot |
+| `compare_environment_snapshots` | Compares two stored snapshots |
+| `export_diagnostic_bundle` | Exports redacted status, events, and snapshots |
+| `get_recording_status` | Reports SQLite integrity and retention status |
+| `delete_recorded_data` | Deletes stored events and snapshots only after explicit confirmation |
 
 Every tool is explicitly read-only and requires no shell command.
 
@@ -261,6 +275,10 @@ Default endpoint: `/var/run/docker.sock`
 | `DOCKCHRONICLE_MAX_LOG_LINES` | `200` | Maximum returned log lines |
 | `DOCKCHRONICLE_MAX_LOG_BYTES` | `65536` | Maximum returned log bytes |
 | `DOCKCHRONICLE_MAX_EVENT_LINES` | `200` | Maximum returned events |
+| `DOCKCHRONICLE_RECORD_EVENTS` | `0` | Set to `1` to enable opt-in local SQLite recording |
+| `DOCKCHRONICLE_DB_PATH` | user local data directory | SQLite database path |
+| `DOCKCHRONICLE_RETENTION_DAYS` | `30` | Maximum snapshot/event retention |
+| `DOCKCHRONICLE_MAX_DB_BYTES` | `268435456` | Maximum SQLite database size |
 
 Unauthenticated remote TCP access is rejected.
 

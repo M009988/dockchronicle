@@ -5,3 +5,4 @@ export * from './analysis/index.js';
 export * from './mcp/index.js';
 export * from './config.js';
 export * from './util/redaction.js';
+export * from './storage/index.js';

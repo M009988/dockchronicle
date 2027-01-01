@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 - v0.1.1
+
+- Added normalized Docker bind, volume, tmpfs, and top-level mount metadata.
+- Hardened container log streaming and Docker event collection limits.
+- Added opt-in SQLite event, snapshot, and diagnostic bundle storage.
+- Added container-specific incident evidence attribution and audit coverage reporting.
+- Added bounded topology concurrency and normalized mount relationships.
+
 ## 0.1.0 - v0.1.0
 
 Initial source release. This version is structurally ready for npm publication but has not been published to the npm registry yet.

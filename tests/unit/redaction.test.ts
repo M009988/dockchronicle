@@ -43,4 +43,13 @@ describe('log redaction', () => {
     ).not.toContain('dXNlcjpwYXNz');
     expect(redactCredentials('password=abc123')).not.toContain('abc123');
   });
+
+  it('redacts Basic and Bearer authorization header values completely', () => {
+    expect(redactCredentials('Authorization: Basic dXNlcjpwYXNz')).toBe(
+      'Authorization: [REDACTED]'
+    );
+    expect(redactCredentials('Proxy-Authorization: Bearer abc123')).toBe(
+      'Proxy-Authorization: [REDACTED]'
+    );
+  });
 });

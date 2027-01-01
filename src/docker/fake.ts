@@ -11,6 +11,7 @@ import type {
   ContainerInspection,
   DockerEnvironment,
   DockerEvent,
+  DockerEventCollection,
   ResourceSample,
   LogOptions,
   LogOutput,
@@ -111,6 +112,8 @@ export class FakeDockerEngine implements DockerEngine {
       container_id: id,
       logs: bounded.output,
       truncated: bounded.truncated,
+      complete: !bounded.truncated,
+      reason: bounded.truncated ? 'truncated' : 'complete',
       lines: bounded.output === '' ? 0 : bounded.output.split('\n').length,
       bytes: new TextEncoder().encode(bounded.output).length,
       since: opts?.since,
@@ -122,12 +125,21 @@ export class FakeDockerEngine implements DockerEngine {
     since?: string;
     until?: string;
     limit?: number;
-  }): Promise<DockerEvent[]> {
+  }): Promise<DockerEventCollection> {
     this.fail('recentEvents');
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
     let result = [...this.events];
     if (opts?.limit) result = result.slice(0, opts.limit);
-    return result;
+    const limit = opts?.limit ?? 200;
+    return {
+      events: result,
+      complete: result.length <= limit,
+      dropped_frames: 0,
+      dropped_events: Math.max(0, this.events.length - result.length),
+      reason: this.events.length > result.length ? 'limit' : 'complete',
+      max_events: limit,
+      accumulated_bytes: JSON.stringify(result).length,
+    };
   }
 
   async sampleResources(id: string): Promise<ResourceSample> {

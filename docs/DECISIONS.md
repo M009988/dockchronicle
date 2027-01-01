@@ -37,11 +37,11 @@
 
 ## D-005 — Local storage
 
-**Decision:** `better-sqlite3` (current 13.2.0) for the opt-in SQLite event journal (Phase 2).
+**Decision:** Node.js 22+ built-in `node:sqlite` for the opt-in SQLite event journal (Phase 2).
 
-**Rationale:** Synchronous, simple API, strong typing, widely used in Node CLI/desktop tools. Build tools are present in the dev environment so native compilation works.
+**Rationale:** The synchronous built-in API avoids a native dependency, supports the Node.js 22.12+ runtime requirement, and keeps persistence local and opt-in.
 
-**Rejected:** `sql.js` (WASM, slower, larger bundle), Postgres/MySQL (violates local-first/single-host simplicity).
+**Rejected:** `better-sqlite3` (native dependency and install/toolchain cost), `sql.js` (WASM and larger bundle), Postgres/MySQL (violates local-first/single-host simplicity).
 
 ## D-006 — Testing
 

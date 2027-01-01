@@ -47,6 +47,19 @@ function finding(
     nextSteps: string[];
   }
 ): DiagnosticFinding {
+  const evidenceIds = [
+    ...new Set(
+      opts.evidenceIds.flatMap((evidenceId) => {
+        if (evidenceId.startsWith('inspection:')) {
+          return ctx.inspectionEvidenceId ? [ctx.inspectionEvidenceId] : [];
+        }
+        if (evidenceId.startsWith('events:')) {
+          return ctx.eventEvidenceId ? [ctx.eventEvidenceId] : [];
+        }
+        return [];
+      })
+    ),
+  ];
   return {
     finding_id: crypto.randomUUID(),
     rule_id: opts.ruleId,
@@ -55,7 +68,7 @@ function finding(
     confidence: opts.confidence,
     explanation: opts.explanation,
     observed_facts: opts.observedFacts,
-    evidence_ids: opts.evidenceIds,
+    evidence_ids: evidenceIds,
     timestamps: {
       observed_at: ctx.now,
       first_seen: undefined,
@@ -71,6 +84,8 @@ export interface ContainerFindingCtx {
   containerId: string;
   containerName?: string;
   now: string;
+  inspectionEvidenceId?: string;
+  eventEvidenceId?: string;
 }
 
 /** OOM-related event types/actions observed in Docker events. */
@@ -121,31 +136,28 @@ export function ruleConfirmedOom(
 
   if (!confirmed && exitCode !== 137 && !oomKilled) return null;
 
-  return finding(
-    { containerId: ctx.containerId, containerName: undefined, now: ctx.now },
-    {
-      ruleId: RULE_CONFIRMED_OOM,
-      title: 'Confirmed OOM termination',
-      severity: 'high',
-      confidence: confirmed ? 'confirmed' : 'likely',
-      explanation: confirmed
-        ? 'Container state reports OOMKilled=true and the event stream contains an OOM-related termination event. Exit code 137 alone is not treated as confirmation.'
-        : 'Container shows an OOM signal (exit code 137 and/or OOMKilled) but lacks full corroboration from both state and event stream.',
-      observedFacts: observedFacts,
-      evidenceIds: evidenceIds,
-      alternatives: confirmed
-        ? []
-        : [
-            'Exit code 137 can also result from the kernel OOM killer acting on a neighboring process, a manual SIGKILL, or a runtime panic.',
-            'Memory pressure without a recorded OOM event may not leave an OOMKilled marker.',
-          ],
-      nextSteps: [
-        'Inspect container logs for out-of-memory messages immediately before termination.',
-        'Review host and container memory limits (HostConfig.Memory).',
-        'Check for recent image or configuration changes that increased memory use.',
-      ],
-    }
-  );
+  return finding(ctx, {
+    ruleId: RULE_CONFIRMED_OOM,
+    title: 'Confirmed OOM termination',
+    severity: 'high',
+    confidence: confirmed ? 'confirmed' : 'likely',
+    explanation: confirmed
+      ? 'Container state reports OOMKilled=true and the event stream contains an OOM-related termination event. Exit code 137 alone is not treated as confirmation.'
+      : 'Container shows an OOM signal (exit code 137 and/or OOMKilled) but lacks full corroboration from both state and event stream.',
+    observedFacts: observedFacts,
+    evidenceIds: evidenceIds,
+    alternatives: confirmed
+      ? []
+      : [
+          'Exit code 137 can also result from the kernel OOM killer acting on a neighboring process, a manual SIGKILL, or a runtime panic.',
+          'Memory pressure without a recorded OOM event may not leave an OOMKilled marker.',
+        ],
+    nextSteps: [
+      'Inspect container logs for out-of-memory messages immediately before termination.',
+      'Review host and container memory limits (HostConfig.Memory).',
+      'Check for recent image or configuration changes that increased memory use.',
+    ],
+  });
 }
 
 /**
@@ -190,30 +202,27 @@ export function ruleRestartLoop(
 
   if (!inLoop && !likelyLoop) return null;
 
-  return finding(
-    { containerId: ctx.containerId, containerName: undefined, now: ctx.now },
-    {
-      ruleId: RULE_RESTART_LOOP,
-      title: 'Container restart loop',
-      severity: 'medium',
-      confidence: inLoop ? 'confirmed' : 'likely',
-      explanation: inLoop
-        ? `Container has restarted ${restartCount} times and is currently restarting, consistent with a restart loop.`
-        : `Container shows repeated lifecycle events (${restartEvents.length}) with ${restartCount} restart(s), suggesting a restart loop.`,
-      observedFacts: observedFacts,
-      evidenceIds: evidenceIds,
-      alternatives: [
-        'Restarts may be intentional (e.g. a job that runs to completion with a restart policy).',
-        'A recent image or config change may have triggered a one-time crash loop.',
-      ],
-      nextSteps: [
-        'Inspect container logs from the most recent crash to identify the exit cause.',
-        'Check the container exit code for each restart.',
-        'Review the restart policy (HostConfig.RestartPolicy.Name, MaximumRetryCount).',
-        'Look at preceding Docker events (image change, config change, OOM).',
-      ],
-    }
-  );
+  return finding(ctx, {
+    ruleId: RULE_RESTART_LOOP,
+    title: 'Container restart loop',
+    severity: 'medium',
+    confidence: inLoop ? 'confirmed' : 'likely',
+    explanation: inLoop
+      ? `Container has restarted ${restartCount} times and is currently restarting, consistent with a restart loop.`
+      : `Container shows repeated lifecycle events (${restartEvents.length}) with ${restartCount} restart(s), suggesting a restart loop.`,
+    observedFacts: observedFacts,
+    evidenceIds: evidenceIds,
+    alternatives: [
+      'Restarts may be intentional (e.g. a job that runs to completion with a restart policy).',
+      'A recent image or config change may have triggered a one-time crash loop.',
+    ],
+    nextSteps: [
+      'Inspect container logs from the most recent crash to identify the exit cause.',
+      'Check the container exit code for each restart.',
+      'Review the restart policy (HostConfig.RestartPolicy.Name, MaximumRetryCount).',
+      'Look at preceding Docker events (image change, config change, OOM).',
+    ],
+  });
 }
 
 export function ruleHealthCheckFailure(
