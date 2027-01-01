@@ -37,24 +37,24 @@ cd dockchronicle
 npm install
 npm run build
 npm link
-dockchronicle --help
+dockchronicle-cli --help
 ```
 
 After `npm link`, run DockChronicle against the local Docker socket:
 
 ```bash
-dockchronicle overview
-dockchronicle list --all
-dockchronicle logs api --tail 100 --max-lines 200
-dockchronicle incident api
-dockchronicle topology --all
-dockchronicle audit --all
+dockchronicle-cli overview
+dockchronicle-cli list --all
+dockchronicle-cli logs api --tail 100 --max-lines 200
+dockchronicle-cli incident api
+dockchronicle-cli topology --all
+dockchronicle-cli audit --all
 ```
 
 All CLI output is JSON.
 
 <details>
-<summary><code>dockchronicle incident checkout-api</code></summary>
+<summary><code>dockchronicle-cli incident checkout-api</code></summary>
 
 ```json
 {
@@ -130,7 +130,7 @@ All CLI output is JSON.
 </details>
 
 <details>
-<summary><code>dockchronicle audit --all</code></summary>
+<summary><code>dockchronicle-cli audit --all</code></summary>
 
 ```json
 {

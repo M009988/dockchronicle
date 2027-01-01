@@ -52,3 +52,6 @@ coverage/
 
 # Packages
 *.tgz
+
+# MCP Registry temporary authentication state
+.mcpregistry_*

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.M009988/dockchronicle",
+  "description": "Local-first Docker runtime incident intelligence exposed through MCP and a read-only JSON CLI.",
+  "repository": {
+    "url": "https://github.com/M009988/dockchronicle",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "dockchronicle",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "DOCKER_HOST",
+          "description": "Docker endpoint, such as unix:///var/run/docker.sock",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "DOCKER_SOCKET",
+          "description": "Explicit Docker Unix socket path",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "DOCKCHRONICLE_SECURITY_PROFILE",
+          "description": "Security profile: local-direct or hardened",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "DOCKCHRONICLE_FILTERED_DOCKER_SOCKET",
+          "description": "Unix socket for a read-only filtered Docker proxy",
+          "isRequired": false,
+          "format": "filepath",
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

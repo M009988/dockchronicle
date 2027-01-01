@@ -58,7 +58,7 @@ cd dockchronicle
 npm install
 npm run build
 npm link
-dockchronicle --help
+dockchronicle-cli --help
 ```
 ````
 
@@ -98,7 +98,7 @@ dockchronicle --help
 After publishing:
 
 ```bash
-npx --yes dockchronicle@<version> --help
+npx --yes dockchronicle@<version>
 npm view dockchronicle@<version> dist-tags
 ```
 
