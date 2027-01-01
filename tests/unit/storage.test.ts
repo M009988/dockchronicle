@@ -108,6 +108,42 @@ describe('opt-in SQLite journal', () => {
     }
   });
 
+  it('accepts an event with attributes just under the 64 KiB journal limit', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
+    const journal = new DockChronicleJournal({
+      recordEvents: true,
+      dbPath: join(directory, 'events.db'),
+      retentionDays: 30,
+      maxDbBytes: 1024 * 1024,
+    });
+    try {
+      const recorded = journal.recordEvents({
+        events: [
+          {
+            id: 'boundary-event',
+            type: 'container',
+            action: 'start',
+            actor: { id: 'container-123' },
+            time: '2027-01-01T00:00:00.000Z',
+            attributes: { payload: 'x'.repeat(64 * 1024 - 100) },
+          },
+        ],
+        complete: true,
+        dropped_frames: 0,
+        dropped_events: 0,
+        reason: 'complete',
+        max_events: 200,
+        accumulated_bytes: 0,
+      });
+      expect(recorded).toBe(1);
+      expect(journal.status().gap_count).toBe(0);
+      expect(journal.getEvents('container-123')).toHaveLength(1);
+    } finally {
+      journal.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('records a gap instead of silently dropping an oversized event', () => {
     const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
     const journal = new DockChronicleJournal({

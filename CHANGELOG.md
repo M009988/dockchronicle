@@ -7,6 +7,7 @@
 - Demultiplexes Docker log streams on the stream/web path (previously only the Buffer path), accepts web `ReadableStream`s, bounds demux buffering, and flushes incomplete frames on close.
 - Makes log/event stream idle timeouts configurable (`DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`, `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS`) and uses them as engine defaults.
 - Resolves existing bind-source symlinks before sensitive-path checks and retries VACUUM during storage-limit enforcement.
+- Raises the event frame limit above the journal's 64 KiB attribute limit so journal-acceptable events are not dropped by framing.
 
 ## 0.1.3 - v0.1.3
 

@@ -942,7 +942,9 @@ export class DockerodeEngine implements DockerEngine {
     return new Promise((resolve, reject) => {
       const collected: DockerEvent[] = [];
       const limit = Math.max(1, opts?.limit ?? 200);
-      const maxFrameBytes = 64 * 1024;
+      // Must exceed the journal's 64 KiB attribute limit plus JSON/id/time
+      // overhead, so events storage can accept are not dropped by framing.
+      const maxFrameBytes = 128 * 1024;
       let accumulatedBytes = 0;
       let droppedFrames = 0;
       let droppedEvents = 0;

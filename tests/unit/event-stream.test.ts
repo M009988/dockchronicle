@@ -34,7 +34,7 @@ function makeEventFrame(event: Record<string, unknown>): Buffer {
 }
 
 function makeOversizedFrame(): Buffer {
-  return Buffer.from('x'.repeat(70 * 1024) + '\n', 'utf-8');
+  return Buffer.from('x'.repeat(300 * 1024) + '\n', 'utf-8');
 }
 
 function setDocker(engine: DockerodeEngine, getEvents: () => Promise<NodeJS.ReadableStream>): void {
@@ -279,6 +279,40 @@ describe('Docker log stream safety', () => {
     expect(['truncated', 'close']).toContain(result.reason);
   });
 
+  it('handles zero-length multiplexed log frames', async () => {
+    const frame = (type: number, payload: string) => {
+      const body = Buffer.from(payload, 'utf8');
+      const header = Buffer.alloc(8);
+      header[0] = type;
+      header.writeUInt32BE(body.length, 4);
+      return Buffer.concat([header, body]);
+    };
+    const raw = Buffer.concat([
+      frame(1, 'first\n'),
+      frame(1, ''),
+      frame(2, 'second\n'),
+      frame(1, ''),
+    ]);
+
+    const bufferEngine = new DockerodeEngine(baseOpts);
+    setContainerLogs(bufferEngine, raw);
+    const fromBuffer = await bufferEngine.containerLogs('c1', {
+      maxLines: 100,
+      maxBytes: 10000,
+    });
+    expect(fromBuffer.logs).toBe('first\nsecond\n');
+    expect(fromBuffer.truncated).toBe(false);
+
+    const streamEngine = new DockerodeEngine(baseOpts);
+    setContainerLogs(streamEngine, Readable.from(raw));
+    const fromStream = await streamEngine.containerLogs('c1', {
+      maxLines: 100,
+      maxBytes: 10000,
+    });
+    expect(fromStream.logs).toBe('first\nsecond\n');
+    expect(fromStream.truncated).toBe(false);
+  });
+
   it('rebuilds UTF-8 characters split across chunks', async () => {
     const engine = new DockerodeEngine(baseOpts);
     const stream = makeMockStream([
@@ -448,6 +482,27 @@ describe('Docker event stream correctness', () => {
     expect(collection.reason).toBe('complete');
   });
 
+  it('accepts a journal-acceptable event whose framed JSON exceeds 64 KiB', async () => {
+    const engine = new DockerodeEngine(baseOpts);
+    // Attributes stay under the journal's 64 KiB limit, but the framed JSON
+    // (with id/type/action/time overhead) exceeds the old 64 KiB frame limit.
+    const frame = makeEventFrame({
+      Type: 'container',
+      Action: 'start',
+      Attributes: { payload: 'x'.repeat(64 * 1024 - 50) },
+      time: 1,
+    });
+    expect(Buffer.byteLength(frame)).toBeGreaterThan(64 * 1024);
+    expect(Buffer.byteLength(frame)).toBeLessThan(128 * 1024);
+    const stream = makeMockStream([{ type: 'data', payload: frame }, { type: 'end' }]);
+    setDocker(engine, () => Promise.resolve(stream));
+
+    const collection = await engine.recentEvents({ limit: 10 });
+    expect(collection.events).toHaveLength(1);
+    expect(collection.dropped_frames).toBe(0);
+    expect(collection.complete).toBe(true);
+  });
+
   it('drops malformed frames but preserves valid frames', async () => {
     const engine = new DockerodeEngine(baseOpts);
     const validEvent = { Type: 'container', Action: 'start', Attributes: {}, time: 1 };
@@ -557,7 +612,7 @@ describe('Docker event stream correctness', () => {
     const malformed = Buffer.from('{ bad }\r\n', 'utf-8');
     const nonObject = Buffer.from('null\n', 'utf-8');
     const missing = Buffer.from(JSON.stringify({ Type: 'container' }) + '\n', 'utf-8');
-    const oversized = Buffer.from('x'.repeat(70 * 1024) + '\n', 'utf-8');
+    const oversized = Buffer.from('x'.repeat(300 * 1024) + '\n', 'utf-8');
     const mixed = Buffer.concat([valid1, malformed, nonObject, missing, oversized, valid2]);
 
     const stream = makeMockStream([{ type: 'data', payload: mixed }, { type: 'end' }]);
@@ -573,10 +628,10 @@ describe('Docker event stream correctness', () => {
   it('counts a fragmented oversized frame once and preserves later frames', async () => {
     const engine = new DockerodeEngine(baseOpts);
     const valid1 = makeEventFrame({ Type: 'container', Action: 'start', Attributes: {}, time: 1 });
-    const oversized = Buffer.from('x'.repeat(100 * 1024) + '\n', 'utf-8');
+    const oversized = Buffer.from('x'.repeat(300 * 1024) + '\n', 'utf-8');
     const valid2 = makeEventFrame({ Type: 'container', Action: 'stop', Attributes: {}, time: 2 });
-    const chunk1 = Buffer.concat([valid1, oversized.subarray(0, 2 * 1024 * 1024)]);
-    const chunk2 = Buffer.concat([oversized.subarray(2 * 1024 * 1024), valid2]);
+    const chunk1 = Buffer.concat([valid1, oversized.subarray(0, 100 * 1024)]);
+    const chunk2 = Buffer.concat([oversized.subarray(100 * 1024), valid2]);
 
     const stream = makeMockStream([
       { type: 'data', payload: chunk1 },
