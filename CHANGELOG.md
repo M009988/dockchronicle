@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3 - v0.1.3
+
+- Updated CI and release workflows to Node.js 24 for verified native SQLite builds.
+- Restored reliable release-test execution with better-sqlite3.
+
 ## 0.1.2 - v0.1.2
 
 - Restored SQLite compatibility with Node.js 22.12+ CI runners.
