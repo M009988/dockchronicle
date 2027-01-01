@@ -1,6 +1,6 @@
 import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import Database from 'better-sqlite3';
 import type {
   DockerEvent,
   DockerEventCollection,
@@ -42,18 +42,18 @@ function redactAttributes(attributes: Record<string, string>): Record<string, st
 }
 
 export class DockChronicleJournal {
-  private readonly db: DatabaseSync;
+  private readonly db: Database.Database;
 
   constructor(private readonly config: StorageConfig) {
     if (!config.recordEvents) {
       throw new Error('DockChronicle journal is disabled');
     }
     mkdirSync(dirname(config.dbPath), { recursive: true });
-    this.db = new DatabaseSync(config.dbPath);
+    this.db = new Database(config.dbPath, { timeout: 5000 });
+    this.db.pragma('journal_mode = WAL');
+    this.db.pragma('foreign_keys = ON');
+    this.db.pragma('busy_timeout = 5000');
     this.db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA foreign_keys=ON;
-      PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS schema_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -268,8 +268,8 @@ export class DockChronicleJournal {
     ).count;
     let integrity: 'ok' | 'error' = 'ok';
     try {
-      const result = this.db.prepare('PRAGMA quick_check').get() as { quick_check: string };
-      if (result.quick_check !== 'ok') integrity = 'error';
+      const result = this.db.pragma('quick_check') as Array<{ quick_check: string }>;
+      if (result[0]?.quick_check !== 'ok') integrity = 'error';
     } catch {
       integrity = 'error';
     }

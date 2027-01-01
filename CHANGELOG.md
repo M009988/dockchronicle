@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - v0.1.2
+
+- Restored SQLite compatibility with Node.js 22.12+ CI runners.
+- Switched the opt-in journal to `better-sqlite3`.
+
 ## 0.1.1 - v0.1.1
 
 - Added normalized Docker bind, volume, tmpfs, and top-level mount metadata.

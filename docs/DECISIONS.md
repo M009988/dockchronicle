@@ -37,11 +37,11 @@
 
 ## D-005 — Local storage
 
-**Decision:** Node.js 22+ built-in `node:sqlite` for the opt-in SQLite event journal (Phase 2).
+**Decision:** `better-sqlite3` for the opt-in SQLite event journal (Phase 2).
 
-**Rationale:** The synchronous built-in API avoids a native dependency, supports the Node.js 22.12+ runtime requirement, and keeps persistence local and opt-in.
+**Rationale:** The synchronous API supports Node.js 22.12+ CI runners and keeps persistence local and opt-in. Its native install is verified in CI and the production Docker build.
 
-**Rejected:** `better-sqlite3` (native dependency and install/toolchain cost), `sql.js` (WASM and larger bundle), Postgres/MySQL (violates local-first/single-host simplicity).
+**Rejected:** `node:sqlite` (availability was not reliable across Node 22.12+ CI runners), `sql.js` (WASM and larger bundle), Postgres/MySQL (violates local-first/single-host simplicity).
 
 ## D-006 — Testing
 
