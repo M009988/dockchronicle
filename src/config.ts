@@ -49,6 +49,12 @@ function hasRemoteTcp(endpoint: DockerEndpointConfig): boolean {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): DockChronicleConfig {
+  if (env.DOCKER_HOST && /^tcp:/i.test(env.DOCKER_HOST)) {
+    throw new Error(
+      'Refusing to start: unauthenticated remote TCP Docker endpoint. Configure a local Unix socket, Windows named pipe, or explicit TLS.',
+    );
+  }
+
   const socketPath = env.DOCKER_SOCKET ?? env.DOCKER_HOST?.replace(/^unix:\/\//, '') ?? defaultConfig.endpoint.socketPath;
   const namedPipe = env.DOCKER_NAMED_PIPE ?? defaultConfig.endpoint.namedPipe;
   const profile = (env.DOCKCHRONICLE_SECURITY_PROFILE as SecurityProfile | undefined) ?? 'local-direct';
