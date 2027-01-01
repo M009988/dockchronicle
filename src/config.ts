@@ -40,6 +40,11 @@ export interface OutputBounds {
   maxEventLines: number;
 }
 
+export interface StreamTimeoutConfig {
+  logMs: number;
+  eventsMs: number;
+}
+
 export interface StorageConfig {
   recordEvents: boolean;
   dbPath: string;
@@ -52,6 +57,7 @@ export interface DockChronicleConfig {
   securityProfile: SecurityProfile;
   requestTimeoutMs: number;
   bounds: OutputBounds;
+  streamTimeouts: StreamTimeoutConfig;
   storage: StorageConfig;
 }
 
@@ -60,6 +66,7 @@ export const defaultConfig: DockChronicleConfig = {
   securityProfile: 'local-direct',
   requestTimeoutMs: 10_000,
   bounds: { maxLogLines: 200, maxLogBytes: 64 * 1024, maxEventLines: 200 },
+  streamTimeouts: { logMs: 5000, eventsMs: 5000 },
   storage: {
     recordEvents: false,
     dbPath: join(homedir(), '.local', 'share', 'dockchronicle', 'dockchronicle.db'),
@@ -158,6 +165,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DockChronicleC
       defaultConfig.requestTimeoutMs,
       'DOCKCHRONICLE_REQUEST_TIMEOUT_MS'
     ),
+    streamTimeouts: {
+      logMs: positiveInteger(
+        env.DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS,
+        defaultConfig.streamTimeouts.logMs,
+        'DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS'
+      ),
+      eventsMs: positiveInteger(
+        env.DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS,
+        defaultConfig.streamTimeouts.eventsMs,
+        'DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS'
+      ),
+    },
     bounds: {
       maxLogLines: Math.min(
         positiveInteger(
@@ -212,6 +231,8 @@ export interface ResolvedDockerOptions {
   cert?: string;
   key?: string;
   timeout?: number;
+  logStreamTimeoutMs?: number;
+  eventStreamTimeoutMs?: number;
 }
 
 function readTlsFile(path: string): string {
@@ -225,7 +246,11 @@ function readTlsFile(path: string): string {
 }
 
 export function resolveDockerOptions(config: DockChronicleConfig): ResolvedDockerOptions {
-  const opts: ResolvedDockerOptions = { timeout: config.requestTimeoutMs };
+  const opts: ResolvedDockerOptions = {
+    timeout: config.requestTimeoutMs,
+    logStreamTimeoutMs: config.streamTimeouts.logMs,
+    eventStreamTimeoutMs: config.streamTimeouts.eventsMs,
+  };
   if (config.endpoint.hardenedProxySocket) {
     opts.socketPath = config.endpoint.hardenedProxySocket;
   } else if (config.endpoint.namedPipe) {

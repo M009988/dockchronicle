@@ -35,7 +35,7 @@ Initial source release of a local-first Docker runtime incident intelligence MCP
 
 ### Requirements
 
-- Node.js 22.12 or newer
+- Node.js 22.14 or newer (22.14–22.x or 24+; Node 23 and Node 22.12/22.13 are unsupported)
 - A local Docker socket or explicitly configured hardened proxy/TLS endpoint
 
 ### Verification

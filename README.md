@@ -33,7 +33,7 @@ Advanced incident correlation, long-term watch mode, and MCP Apps remain roadmap
 
 ## Quick start
 
-Requires Node.js 22.12 or newer.
+Requires Node.js 22.14 (>=22.14.0 <23.0.0) or 24 (>=24.0.0); Node 23 is unsupported. Tested on 22.14.0 and 24. Node 22.12/22.13 are not supported: better-sqlite3 13.2.0 crashes (SIGSEGV) on them.
 
 ```bash
 git clone https://github.com/M009988/dockchronicle.git
@@ -223,9 +223,7 @@ Add this entry to `.vscode/mcp.json`:
     "dockchronicle": {
       "type": "stdio",
       "command": "node",
-      "args": [
-        "${workspaceFolder}/dist/mcp/server.js"
-      ],
+      "args": ["${workspaceFolder}/dist/mcp/server.js"],
       "env": {
         "DOCKER_HOST": "unix:///var/run/docker.sock",
         "DOCKCHRONICLE_SECURITY_PROFILE": "local-direct"
@@ -239,46 +237,48 @@ After editing either configuration, restart the MCP client and run `npm run buil
 
 ### Tools
 
-| Tool | Purpose |
-| --- | --- |
-| `get_runtime_overview` | Sanitized Docker environment summary |
-| `list_containers` | Normalized container inventory |
-| `inspect_container` | Secret-redacted container inspection |
-| `get_recent_events` | Bounded Docker event stream |
-| `get_container_logs` | Bounded, redacted container logs |
-| `sample_container_resources` | One-shot CPU, memory, network, PID, and block-I/O sample |
-| `map_runtime_topology` | Observed runtime relationship graph |
-| `investigate_container_incident` | Evidence-backed incident report |
-| `audit_runtime_security` | Runtime configuration security review |
-| `capture_environment_snapshot` | Captures a normalized, allowlisted environment snapshot |
-| `compare_environment_snapshots` | Compares two stored snapshots |
-| `export_diagnostic_bundle` | Exports redacted status, events, and snapshots |
-| `get_recording_status` | Reports SQLite integrity and retention status |
-| `delete_recorded_data` | Deletes stored events and snapshots only after explicit confirmation |
+| Tool                             | Purpose                                                              |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `get_runtime_overview`           | Sanitized Docker environment summary                                 |
+| `list_containers`                | Normalized container inventory                                       |
+| `inspect_container`              | Secret-redacted container inspection                                 |
+| `get_recent_events`              | Bounded Docker event stream                                          |
+| `get_container_logs`             | Bounded, redacted container logs                                     |
+| `sample_container_resources`     | One-shot CPU, memory, network, PID, and block-I/O sample             |
+| `map_runtime_topology`           | Observed runtime relationship graph                                  |
+| `investigate_container_incident` | Evidence-backed incident report                                      |
+| `audit_runtime_security`         | Runtime configuration security review                                |
+| `capture_environment_snapshot`   | Captures a normalized, allowlisted environment snapshot              |
+| `compare_environment_snapshots`  | Compares two stored snapshots                                        |
+| `export_diagnostic_bundle`       | Exports redacted status, events, and snapshots                       |
+| `get_recording_status`           | Reports SQLite integrity and retention status                        |
+| `delete_recorded_data`           | Deletes stored events and snapshots only after explicit confirmation |
 
-Every tool is explicitly read-only and requires no shell command.
+All Docker resource operations are read-only. `delete_recorded_data` (and CLI `delete-recorded --confirm`) deletes LOCAL recorded events/snapshots/gaps after explicit confirmation and is destructive.
 
 ## Configuration
 
 Default endpoint: `/var/run/docker.sock`
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `DOCKER_HOST` | local Unix socket | Local Unix socket, named pipe, or explicit TLS endpoint |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | Explicit Unix socket path |
-| `DOCKER_NAMED_PIPE` | unset | Windows Docker named pipe |
-| `DOCKER_CERT_PATH` | unset | Directory containing `ca.pem`, `cert.pem`, and `key.pem` |
-| `DOCKER_TLS_VERIFY=1` | unset | Enables Docker TLS file settings |
-| `DOCKCHRONICLE_SECURITY_PROFILE` | `local-direct` | `local-direct` or `hardened` |
-| `DOCKCHRONICLE_FILTERED_DOCKER_SOCKET` | unset | Required in hardened mode; points to a read-only filtered Docker proxy |
-| `DOCKCHRONICLE_REQUEST_TIMEOUT_MS` | `10000` | Positive Docker request timeout |
-| `DOCKCHRONICLE_MAX_LOG_LINES` | `200` | Maximum returned log lines |
-| `DOCKCHRONICLE_MAX_LOG_BYTES` | `65536` | Maximum returned log bytes |
-| `DOCKCHRONICLE_MAX_EVENT_LINES` | `200` | Maximum returned events |
-| `DOCKCHRONICLE_RECORD_EVENTS` | `0` | Set to `1` to enable opt-in local SQLite recording |
-| `DOCKCHRONICLE_DB_PATH` | user local data directory | SQLite database path |
-| `DOCKCHRONICLE_RETENTION_DAYS` | `30` | Maximum snapshot/event retention |
-| `DOCKCHRONICLE_MAX_DB_BYTES` | `268435456` | Maximum SQLite database size |
+| Variable                                | Default                   | Purpose                                                                |
+| --------------------------------------- | ------------------------- | ---------------------------------------------------------------------- |
+| `DOCKER_HOST`                           | local Unix socket         | Local Unix socket, named pipe, or explicit TLS endpoint                |
+| `DOCKER_SOCKET`                         | `/var/run/docker.sock`    | Explicit Unix socket path                                              |
+| `DOCKER_NAMED_PIPE`                     | unset                     | Windows Docker named pipe                                              |
+| `DOCKER_CERT_PATH`                      | unset                     | Directory containing `ca.pem`, `cert.pem`, and `key.pem`               |
+| `DOCKER_TLS_VERIFY=1`                   | unset                     | Enables Docker TLS file settings                                       |
+| `DOCKCHRONICLE_SECURITY_PROFILE`        | `local-direct`            | `local-direct` or `hardened`                                           |
+| `DOCKCHRONICLE_FILTERED_DOCKER_SOCKET`  | unset                     | Required in hardened mode; points to a read-only filtered Docker proxy |
+| `DOCKCHRONICLE_REQUEST_TIMEOUT_MS`      | `10000`                   | Positive Docker request timeout                                        |
+| `DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`   | `5000`                    | Idle timeout for container log streams (reset on data)                 |
+| `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS` | `5000`                    | Idle timeout for Docker event streams (reset on data)                  |
+| `DOCKCHRONICLE_MAX_LOG_LINES`           | `200`                     | Maximum returned log lines                                             |
+| `DOCKCHRONICLE_MAX_LOG_BYTES`           | `65536`                   | Maximum returned log bytes                                             |
+| `DOCKCHRONICLE_MAX_EVENT_LINES`         | `200`                     | Maximum returned events                                                |
+| `DOCKCHRONICLE_RECORD_EVENTS`           | `0`                       | Set to `1` to enable opt-in local SQLite recording                     |
+| `DOCKCHRONICLE_DB_PATH`                 | user local data directory | SQLite database path                                                   |
+| `DOCKCHRONICLE_RETENTION_DAYS`          | `30`                      | Maximum snapshot/event retention                                       |
+| `DOCKCHRONICLE_MAX_DB_BYTES`            | `268435456`               | Maximum SQLite database size                                           |
 
 Unauthenticated remote TCP access is rejected.
 

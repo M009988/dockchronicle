@@ -16,6 +16,7 @@ import type {
   ResourceSample,
   LogOptions,
   LogOutput,
+  RecentEventsOptions,
 } from '../models/index.js';
 
 /** Error raised when Docker is unreachable or misconfigured. */
@@ -62,11 +63,7 @@ export interface DockerEngine {
   containerLogs(id: string, opts?: LogOptions): Promise<LogOutput>;
 
   /** Get recent Docker events (bounded, from the live stream or history). */
-  recentEvents(opts?: {
-    since?: string;
-    until?: string;
-    limit?: number;
-  }): Promise<DockerEventCollection>;
+  recentEvents(opts?: RecentEventsOptions): Promise<DockerEventCollection>;
 
   /** Sample container CPU/memory resources (one-shot /stats read). */
   sampleResources(id: string): Promise<ResourceSample>;

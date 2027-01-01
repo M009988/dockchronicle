@@ -24,6 +24,27 @@ describe('DockChronicle configuration', () => {
     expect(config.endpoint.tls?.ca).toBe('/certs/ca.pem');
   });
 
+  it('defaults stream idle timeouts to five seconds', () => {
+    expect(loadConfig({}).streamTimeouts).toEqual({ logMs: 5000, eventsMs: 5000 });
+  });
+
+  it('reads configurable stream idle timeouts', () => {
+    const config = loadConfig({
+      DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS: '1234',
+      DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS: '5678',
+    });
+    expect(config.streamTimeouts).toEqual({ logMs: 1234, eventsMs: 5678 });
+  });
+
+  it('rejects non-positive stream idle timeouts', () => {
+    expect(() => loadConfig({ DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS: '0' })).toThrow(
+      'positive integer'
+    );
+    expect(() => loadConfig({ DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS: '-1' })).toThrow(
+      'positive integer'
+    );
+  });
+
   it('rejects invalid numeric bounds and security profiles', () => {
     expect(() => loadConfig({ DOCKCHRONICLE_MAX_LOG_LINES: '0' })).toThrow('positive integer');
     expect(() => loadConfig({ DOCKCHRONICLE_SECURITY_PROFILE: 'permissive' })).toThrow(

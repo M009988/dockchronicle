@@ -13,6 +13,7 @@ import type {
   ResourceSample,
   LogOptions,
   LogOutput,
+  RecentEventsOptions,
 } from '../models/index.js';
 
 /** Environment inventory collector. */
@@ -48,7 +49,7 @@ export async function collectContainerLogs(
 /** Docker events collector. */
 export async function collectRecentEvents(
   engine: DockerEngine,
-  opts?: { since?: string; until?: string; limit?: number }
+  opts?: RecentEventsOptions
 ): Promise<DockerEventCollection> {
   return engine.recentEvents(opts);
 }

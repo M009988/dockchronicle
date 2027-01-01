@@ -42,7 +42,9 @@ The first usable release must satisfy these acceptance criteria:
 12. Include a clear README and threat model.
 13. Have no destructive Docker tools.
 
-Phase 1 does **not** include persistent SQLite recording, retention, reconnect handling, snapshots, drift analysis, or the full security auditor. Those are tracked in the roadmap (docs/ROADMAP.md) and must not be faked with stubs.
+Persistent SQLite recording, retention, snapshots, and the security auditor are now implemented (see docs/ROADMAP.md). Phase 1 (MVP vertical slice) scope reflects the current implementation status; partial items (reconnect handling, advanced correlation, MCP Apps/Skills, watch mode) remain tracked in the roadmap and must not be faked with stubs.
+
+Local recording deletion (`delete_recorded_data`, CLI `delete-recorded --confirm`, journal `deleteAll`) deletes local recorded data only and is destructive/irreversible; it does not mutate Docker resources.
 
 ## 4. MCP tools (Phase 1 set)
 

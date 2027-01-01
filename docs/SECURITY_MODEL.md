@@ -1,6 +1,6 @@
 # Security Model — DockChronicle
 
-**Status:** Phase 0 foundation (approved)  
+**Status:** Implemented (read-only Docker surface; local deletion is destructive for local data only)
 **Owner:** Principal Architect
 
 ## 1. Core premise
@@ -72,3 +72,7 @@ If a secure proxy integration is developed, it is tested against: POST, PUT, PAT
 | AuthZ proxy / filtered endpoint   | Supports (profile B) | Operator deploys |
 | Host firewall / network isolation | —                    | Operator         |
 | Secret management in containers   | —                    | Operator         |
+
+## 8. Destructive local deletion
+
+Local recording deletion (`delete_recorded_data` MCP tool requiring `confirm`, CLI `delete-recorded --confirm`, journal `deleteAll`) deletes local recorded events, snapshots, and gaps only. It is destructive and irreversible for that local data. It does not mutate Docker resources; all Docker operations remain read-only.

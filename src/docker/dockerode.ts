@@ -7,6 +7,8 @@
  */
 
 import Docker from 'dockerode';
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type {
   ContainerSummary,
   ContainerInspection,
@@ -16,16 +18,11 @@ import type {
   ResourceSample,
   LogOptions,
   LogOutput,
+  RecentEventsOptions,
   DockerMount,
 } from '../models/index.js';
 import { DockerEngineError, type DockerEngine, type DockerApiNegotiation } from './engine.js';
-import {
-  boundWithNotice,
-  isSecretEnvName,
-  redactCredentials,
-  redactLogLine,
-  stripAnsi,
-} from '../util/redaction.js';
+import { isSecretEnvName, redactCredentials, redactLogLine, stripAnsi } from '../util/redaction.js';
 import type { ResolvedDockerOptions } from '../config.js';
 
 function toShortId(id: string): string {
@@ -316,7 +313,7 @@ export function demuxDockerLogBuffer(buffer: Buffer): string {
     const payloadLength = buffer.readUInt32BE(offset + 4);
     if (
       (streamType !== 0 && streamType !== 1 && streamType !== 2) ||
-      payloadLength <= 0 ||
+      payloadLength < 0 ||
       offset + 8 + payloadLength > buffer.length
     ) {
       looksMultiplexed = false;
@@ -330,8 +327,137 @@ export function demuxDockerLogBuffer(buffer: Buffer): string {
   return parts.join('');
 }
 
+interface LogStreamLike {
+  on(event: string, listener: (chunk?: Buffer | string) => void): unknown;
+  off(event: string, listener: (chunk?: Buffer | string) => void): unknown;
+  destroy(): void;
+}
+
+const LOG_SLICE_BYTES = 32 * 1024;
+
+function fitUtf8(value: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(value).length <= maxBytes) return value;
+  let low = 0;
+  let high = value.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (encoder.encode(value.slice(0, mid)).length <= maxBytes) low = mid;
+    else high = mid - 1;
+  }
+  return value.slice(0, low);
+}
+
+function buildBoundedText(
+  content: string,
+  truncated: boolean,
+  maxBytes: number,
+  lines: number,
+  bytes: number
+): string {
+  if (!truncated) {
+    return fitUtf8(content, maxBytes);
+  }
+  const encoder = new TextEncoder();
+  let safe = fitUtf8(content, maxBytes);
+  const notice = `\n... [output bounded: ${lines} lines, ${bytes} bytes; truncated]`;
+  const remaining = maxBytes - encoder.encode(safe).length;
+  if (remaining > 0) {
+    const marker =
+      encoder.encode(notice).length <= remaining ? notice : fitUtf8('... [truncated]', remaining);
+    safe += marker;
+  }
+  return fitUtf8(safe, maxBytes);
+}
+
+function createBoundedLogCollector(maxLines: number, maxBytes: number) {
+  const kept: string[] = [];
+  let pending = '';
+  let bytes = 0;
+  let truncated = false;
+  let endsWithNewline = false;
+
+  const pushLine = (line: string) => {
+    const separator = kept.length > 0 ? 1 : 0;
+    kept.push(line);
+    bytes += separator + Buffer.byteLength(line, 'utf8');
+  };
+
+  const addLine = (line: string): boolean => {
+    if (truncated) return true;
+    const separator = kept.length > 0 ? 1 : 0;
+    if (kept.length >= maxLines || bytes + separator + Buffer.byteLength(line, 'utf8') > maxBytes) {
+      truncated = true;
+      return true;
+    }
+    pushLine(line);
+    return false;
+  };
+
+  const processText = (text: string): boolean => {
+    if (truncated) return true;
+    if (text.length === 0) return false;
+    pending += text;
+    let start = 0;
+    let index = pending.indexOf('\n');
+    while (index !== -1) {
+      const raw = pending.slice(start, index);
+      start = index + 1;
+      if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
+        truncated = true;
+        const budget = maxBytes - bytes - (kept.length > 0 ? 1 : 0);
+        if (budget > 0) pushLine(fitUtf8(redactLogLine(raw), budget));
+        return true;
+      }
+      if (addLine(redactLogLine(raw))) return true;
+      index = pending.indexOf('\n', start);
+    }
+    pending = pending.slice(start);
+    endsWithNewline = pending === '';
+    if (Buffer.byteLength(pending, 'utf8') > maxBytes) {
+      truncated = true;
+      const budget = maxBytes - bytes - (kept.length > 0 ? 1 : 0);
+      if (budget > 0) pushLine(fitUtf8(redactLogLine(pending), budget));
+      return true;
+    }
+    return false;
+  };
+
+  const flushPending = (): boolean => {
+    if (truncated || pending === '') return truncated;
+    if (Buffer.byteLength(pending, 'utf8') > maxBytes) {
+      truncated = true;
+      const budget = maxBytes - bytes - (kept.length > 0 ? 1 : 0);
+      if (budget > 0) pushLine(fitUtf8(redactLogLine(pending), budget));
+      return true;
+    }
+    if (addLine(redactLogLine(pending))) {
+      endsWithNewline = false;
+      return true;
+    }
+    pending = '';
+    endsWithNewline = false;
+    return false;
+  };
+
+  return {
+    feed: processText,
+    flushPending,
+    markTruncated: () => {
+      truncated = true;
+    },
+    isTruncated: () => truncated,
+    finishText: () => {
+      const content = kept.join('\n');
+      const finalContent =
+        !truncated && endsWithNewline && bytes < maxBytes ? `${content}\n` : content;
+      return buildBoundedText(finalContent, truncated, maxBytes, kept.length, bytes);
+    },
+  };
+}
+
 async function collectDockerLogStream(
-  value: Buffer | NodeJS.ReadableStream,
+  value: Buffer | NodeJS.ReadableStream | WebReadableStream<Uint8Array>,
   maxLines: number,
   maxBytes: number,
   timeoutMs = 5000
@@ -341,103 +467,261 @@ async function collectDockerLogStream(
   complete: boolean;
   reason: 'complete' | 'truncated' | 'timeout' | 'error' | 'close';
 }> {
+  let source: Buffer | NodeJS.ReadableStream;
   if (Buffer.isBuffer(value)) {
-    const text = demuxDockerLogBuffer(value);
-    const bounded = boundWithNotice(text, maxLines, maxBytes);
+    source = value;
+  } else if (typeof (value as WebReadableStream<Uint8Array>).getReader === 'function') {
+    source = Readable.fromWeb(value as WebReadableStream<Uint8Array>);
+  } else {
+    source = value as NodeJS.ReadableStream;
+  }
+
+  if (Buffer.isBuffer(source)) {
+    const collector = createBoundedLogCollector(maxLines, maxBytes);
+    const decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
+
+    let offset = 0;
+    let valid = source.length >= 8;
+    if (valid) {
+      while (offset + 8 <= source.length) {
+        const streamType = source[offset];
+        const payloadLength = source.readUInt32BE(offset + 4);
+        if (
+          (streamType !== 0 && streamType !== 1 && streamType !== 2) ||
+          payloadLength < 0 ||
+          offset + 8 + payloadLength > source.length
+        ) {
+          valid = false;
+          break;
+        }
+        offset += 8 + payloadLength;
+      }
+      if (valid && offset !== source.length) valid = false;
+    }
+
+    if (valid) {
+      offset = 0;
+      while (offset + 8 <= source.length && !collector.isTruncated()) {
+        const payloadLength = source.readUInt32BE(offset + 4);
+        const payload = source.subarray(offset + 8, offset + 8 + payloadLength);
+        for (let i = 0; i < payload.length && !collector.isTruncated(); i += LOG_SLICE_BYTES) {
+          const slice = payload.subarray(i, Math.min(payload.length, i + LOG_SLICE_BYTES));
+          const decoded = decoder.decode(slice, { stream: true });
+          if (decoded) collector.feed(decoded);
+        }
+        offset += 8 + payloadLength;
+      }
+      const tail = decoder.decode();
+      if (tail && !collector.isTruncated()) collector.feed(tail);
+      collector.flushPending();
+    } else {
+      const decoder2 = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
+      for (let i = 0; i < source.length && !collector.isTruncated(); i += LOG_SLICE_BYTES) {
+        const slice = source.subarray(i, Math.min(source.length, i + LOG_SLICE_BYTES));
+        const decoded = decoder2.decode(slice, { stream: true });
+        if (decoded) collector.feed(decoded);
+      }
+      const tail = decoder2.decode();
+      if (tail && !collector.isTruncated()) collector.feed(tail);
+      collector.flushPending();
+    }
+
+    const truncated = collector.isTruncated();
     return {
-      text: bounded.output,
-      truncated: bounded.truncated,
-      complete: !bounded.truncated,
-      reason: bounded.truncated ? 'truncated' : 'complete',
+      text: collector.finishText(),
+      truncated,
+      complete: !truncated,
+      reason: truncated ? 'truncated' : 'complete',
     };
+  }
+
+  const stream = source as unknown as LogStreamLike;
+
+  const MAX_DEMUX_BUFFER = 4 * 1024 * 1024;
+
+  type FrameParse = { frameEnd: number; payloadStart: number } | 'plain' | 'incomplete';
+
+  function parseLogFrame(buffer: Buffer): FrameParse {
+    if (buffer.length < 8) return 'incomplete';
+    const streamType = buffer[0];
+    const payloadLength = buffer.readUInt32BE(4);
+    if (streamType !== 0 && streamType !== 1 && streamType !== 2) return 'plain';
+    const frameEnd = 8 + payloadLength;
+    if (frameEnd > buffer.length) return 'incomplete';
+    return { frameEnd, payloadStart: 8 };
   }
 
   return new Promise((resolve) => {
     const decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
-    const kept: string[] = [];
-    let pending = '';
-    let bytes = 0;
-    let truncated = false;
+    const collector = createBoundedLogCollector(maxLines, maxBytes);
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    let pending = Buffer.alloc(0);
+    let multiplexed: boolean | undefined;
+
+    const destroyStream = () => {
+      try {
+        stream.destroy();
+      } catch {}
+    };
+
+    const detachListeners = () => {
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('close', onClose);
+      stream.off('error', onError);
+    };
 
     const finish = (
       reason: 'complete' | 'truncated' | 'timeout' | 'error' | 'close' = 'complete'
     ) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      if (pending) appendText(pending);
-      const text = kept.join('\n');
-      const bounded = truncated
-        ? `${text}\n... [output bounded: ${kept.length} lines, ${bytes} bytes; truncated]`
-        : text;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      detachListeners();
+      const truncated = collector.isTruncated();
       resolve({
-        text: bounded,
+        text: collector.finishText(),
         truncated,
-        complete: reason === 'complete',
+        complete: reason === 'complete' && !truncated,
         reason: truncated && reason === 'complete' ? 'truncated' : reason,
       });
     };
 
-    const appendText = (text: string) => {
-      if (truncated) return;
-      const lineBytes = Buffer.byteLength(text, 'utf8');
-      if (kept.length >= maxLines || bytes + lineBytes > maxBytes) {
-        truncated = true;
+    const processText = (text: string): boolean => {
+      if (collector.isTruncated()) return true;
+      if (collector.feed(text)) {
+        detachListeners();
+        destroyStream();
+        finish('truncated');
+        return true;
+      }
+      return false;
+    };
+
+    const feedPlain = (buffer: Buffer): void => {
+      for (let offset = 0; offset < buffer.length; offset += LOG_SLICE_BYTES) {
+        if (settled || collector.isTruncated()) return;
+        const slice = buffer.subarray(offset, Math.min(buffer.length, offset + LOG_SLICE_BYTES));
+        const decoded = decoder.decode(slice, { stream: true });
+        if (decoded && processText(decoded)) return;
+      }
+    };
+
+    const feedPayload = (payload: Buffer): void => {
+      const decoded = decoder.decode(payload, { stream: true });
+      if (decoded) processText(decoded);
+    };
+
+    const feedChunk = (buffer: Buffer): void => {
+      if (settled || collector.isTruncated()) return;
+      if (multiplexed === false) {
+        feedPlain(buffer);
         return;
       }
-      kept.push(text);
-      bytes += lineBytes;
-      if (bytes >= maxBytes) truncated = true;
-    };
-
-    const consume = (chunk: Buffer | string) => {
-      if (settled) return;
-      const decoded = decoder.decode(typeof chunk === 'string' ? Buffer.from(chunk) : chunk, {
-        stream: true,
-      });
-      pending += decoded;
-      const parts = pending.split('\n');
-      pending = parts.pop() ?? '';
-      for (const part of parts) {
-        appendText(redactLogLine(part));
-        if (truncated) {
-          try {
-            (value as unknown as { destroy(): void }).destroy();
-          } catch {}
-          finish();
+      let data = pending.length > 0 ? Buffer.concat([pending, buffer]) : buffer;
+      pending = Buffer.alloc(0);
+      if (multiplexed === undefined) {
+        if (data.length < 8) {
+          pending = data;
           return;
         }
+        const parsed = parseLogFrame(data);
+        if (parsed === 'plain') {
+          multiplexed = false;
+          feedPlain(data);
+          return;
+        }
+        if (parsed === 'incomplete') {
+          if (data.length > MAX_DEMUX_BUFFER) {
+            multiplexed = false;
+            feedPlain(data);
+            return;
+          }
+          pending = data;
+          return;
+        }
+        multiplexed = true;
       }
-      if (Buffer.byteLength(pending, 'utf8') > maxBytes) {
-        truncated = true;
-        try {
-          (value as unknown as { destroy(): void }).destroy();
-        } catch {}
-        finish();
+      for (;;) {
+        const parsed = parseLogFrame(data);
+        if (parsed === 'plain') {
+          multiplexed = false;
+          feedPlain(data);
+          return;
+        }
+        if (parsed === 'incomplete') {
+          pending = data;
+          if (data.length > MAX_DEMUX_BUFFER) {
+            multiplexed = false;
+            feedPlain(data);
+            pending = Buffer.alloc(0);
+          }
+          return;
+        }
+        feedPayload(data.subarray(parsed.payloadStart, parsed.frameEnd));
+        data = data.subarray(parsed.frameEnd);
+        if (settled || collector.isTruncated()) return;
       }
     };
 
-    const timer: NodeJS.Timeout = setTimeout(() => {
-      truncated = true;
-      try {
-        (value as unknown as { destroy(): void }).destroy();
-      } catch {}
+    const flushPending = (): void => {
+      if (pending.length > 0) {
+        feedPlain(pending);
+        pending = Buffer.alloc(0);
+      }
+    };
+
+    function onData(chunk: Buffer | string = ''): void {
+      if (settled || collector.isTruncated()) return;
+      feedChunk(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8'));
+    }
+
+    function onEnd(): void {
+      if (settled) return;
+      flushPending();
+      const tail = decoder.decode();
+      if (tail) {
+        if (processText(tail)) return;
+      }
+      collector.flushPending();
+      finish(collector.isTruncated() ? 'truncated' : 'complete');
+    }
+
+    function onClose(): void {
+      if (settled) return;
+      flushPending();
+      collector.flushPending();
+      finish(collector.isTruncated() ? 'truncated' : 'close');
+    }
+
+    function onError(): void {
+      if (settled) return;
+      flushPending();
+      const tail = decoder.decode();
+      if (tail) {
+        processText(tail);
+      }
+      collector.flushPending();
+      finish('error');
+    }
+
+    stream.on('data', onData);
+    stream.on('end', onEnd);
+    stream.on('close', onClose);
+    stream.on('error', onError);
+
+    timer = setTimeout(() => {
+      if (settled) return;
+      flushPending();
+      if (!collector.isTruncated()) collector.flushPending();
+      collector.markTruncated();
+      destroyStream();
       finish('timeout');
     }, timeoutMs);
-    timer.unref?.();
-
-    value.on('data', consume);
-    value.on('end', () => {
-      const remaining = decoder.decode();
-      if (remaining) pending += remaining;
-      finish(truncated ? 'truncated' : 'complete');
-    });
-    value.on('close', () => finish(truncated ? 'truncated' : 'close'));
-    value.on('error', () => {
-      truncated = true;
-      finish('error');
-    });
   });
 }
 
@@ -555,9 +839,13 @@ export function normalizeResourceSample(containerId: string, stats: unknown): Re
 export class DockerodeEngine implements DockerEngine {
   private docker: Docker;
   private closed = false;
+  private readonly logStreamTimeoutMs: number;
+  private readonly eventStreamTimeoutMs: number;
 
   constructor(opts: ResolvedDockerOptions) {
     this.docker = new Docker(opts as Docker.DockerOptions);
+    this.logStreamTimeoutMs = opts.logStreamTimeoutMs ?? 5000;
+    this.eventStreamTimeoutMs = opts.eventStreamTimeoutMs ?? 5000;
   }
 
   async ping(): Promise<DockerApiNegotiation> {
@@ -624,7 +912,12 @@ export class DockerodeEngine implements DockerEngine {
       timestamps: true,
     })) as Buffer | NodeJS.ReadableStream;
 
-    const collected = await collectDockerLogStream(raw, maxLines, maxBytes, 5000);
+    const collected = await collectDockerLogStream(
+      raw,
+      maxLines,
+      maxBytes,
+      opts?.timeoutMs ?? this.logStreamTimeoutMs
+    );
     const text = collected.text;
     return {
       container_id: id,
@@ -639,11 +932,7 @@ export class DockerodeEngine implements DockerEngine {
     };
   }
 
-  async recentEvents(opts?: {
-    since?: string;
-    until?: string;
-    limit?: number;
-  }): Promise<DockerEventCollection> {
+  async recentEvents(opts?: RecentEventsOptions): Promise<DockerEventCollection> {
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
     const stream = await this.docker.getEvents({
       since: toDockerEventTimestamp(opts?.since),
@@ -652,15 +941,17 @@ export class DockerodeEngine implements DockerEngine {
 
     return new Promise((resolve, reject) => {
       const collected: DockerEvent[] = [];
-      const limit = opts?.limit ?? 200;
+      const limit = Math.max(1, opts?.limit ?? 200);
       const maxFrameBytes = 64 * 1024;
-      const maxAccumulatedBytes = 1024 * 1024;
       let accumulatedBytes = 0;
       let droppedFrames = 0;
       let droppedEvents = 0;
-      let frameBuffer = '';
+      let frameBuffer = Buffer.alloc(0);
+      let oversized = false;
       let settled = false;
       let ended = false;
+      let timer: NodeJS.Timeout | undefined;
+
       const finish = (
         reason: DockerEventCollection['reason'] = 'complete',
         complete = reason === 'complete'
@@ -668,6 +959,35 @@ export class DockerodeEngine implements DockerEngine {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        timer = undefined;
+        // process leftover frameBuffer
+        const leftover = frameBuffer;
+        frameBuffer = Buffer.alloc(0);
+        const text = leftover.toString('utf-8').trim();
+        if (text) {
+          if (leftover.length > maxFrameBytes || oversized) {
+            droppedFrames += 1;
+            droppedEvents += 1;
+          } else {
+            try {
+              const parsed = JSON.parse(text);
+              if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
+                throw new Error('not object');
+              const obj = parsed as Record<string, unknown>;
+              if (typeof obj.Type !== 'string' || typeof obj.Action !== 'string')
+                throw new Error('missing');
+              if (collected.length < limit) collected.push(normalizeDockerEvent(obj));
+            } catch {
+              droppedFrames += 1;
+              droppedEvents += 1;
+            }
+          }
+        }
+        try {
+          (stream as unknown as { destroy?(): void }).destroy?.();
+        } catch {}
+        // remove listeners
+        stream.removeAllListeners();
         resolve({
           events: collected.slice(0, limit),
           complete,
@@ -678,82 +998,127 @@ export class DockerodeEngine implements DockerEngine {
           accumulated_bytes: accumulatedBytes,
         });
       };
-      const timer = setTimeout(() => {
+
+      const resetTimer = () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          try {
+            (stream as unknown as { destroy?(): void }).destroy?.();
+          } catch {}
+          finish('timeout', false);
+        }, opts?.timeoutMs ?? this.eventStreamTimeoutMs);
+      };
+      resetTimer();
+
+      const handleFrame = (value: Buffer) => {
+        if (settled) return;
+        const t = value.toString('utf-8').trim();
+        if (!t) return;
+        let parsed: unknown;
         try {
-          (stream as unknown as { destroy(): void }).destroy();
-        } catch {}
-        finish('timeout', false);
-      }, 5000);
-      timer.unref?.();
+          parsed = JSON.parse(t);
+        } catch {
+          droppedFrames += 1;
+          droppedEvents += 1;
+          return;
+        }
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          droppedFrames += 1;
+          droppedEvents += 1;
+          return;
+        }
+        const obj = parsed as Record<string, unknown>;
+        if (typeof obj.Type !== 'string' || typeof obj.Action !== 'string') {
+          droppedFrames += 1;
+          droppedEvents += 1;
+          return;
+        }
+        if (collected.length >= limit) return;
+        collected.push(normalizeDockerEvent(obj));
+        if (collected.length >= limit) {
+          try {
+            (stream as unknown as { destroy?(): void }).destroy?.();
+          } catch {}
+          finish('limit', false);
+        }
+      };
+
+      const feedBuffer = (chunk: Buffer): void => {
+        if (settled) return;
+        let data = chunk;
+        if (oversized) {
+          // The oversized frame was already counted when it was detected;
+          // discard bytes through its terminating newline.
+          const newline = data.indexOf(0x0a);
+          if (newline === -1) return;
+          oversized = false;
+          data = data.subarray(newline + 1);
+        }
+        if (frameBuffer.length > 0) {
+          data = Buffer.concat([frameBuffer, data]);
+          frameBuffer = Buffer.alloc(0);
+        }
+        let start = 0;
+        let index = data.indexOf(0x0a, start);
+        while (index !== -1) {
+          let line = data.subarray(start, index);
+          if (line.length > 0 && line[line.length - 1] === 0x0d)
+            line = line.subarray(0, line.length - 1);
+          if (line.length > maxFrameBytes) {
+            droppedFrames += 1;
+            droppedEvents += 1;
+          } else {
+            handleFrame(line);
+          }
+          if (settled) return;
+          start = index + 1;
+          index = data.indexOf(0x0a, start);
+        }
+        const rest = data.subarray(start);
+        if (rest.length > maxFrameBytes) {
+          // Drop the incomplete frame immediately so a huge unterminated
+          // line cannot grow memory without bound; it is counted once when
+          // the frame is abandoned.
+          droppedFrames += 1;
+          droppedEvents += 1;
+          frameBuffer = Buffer.alloc(0);
+          oversized = true;
+        } else {
+          oversized = false;
+          frameBuffer = rest;
+        }
+      };
 
       stream.on('data', (chunk: Buffer | string) => {
         if (settled) return;
-        const chunkText = chunk.toString('utf-8');
-        const chunkBytes = Buffer.byteLength(chunkText, 'utf8');
-        accumulatedBytes += chunkBytes;
-        if (accumulatedBytes > maxAccumulatedBytes) {
-          droppedEvents += 1;
-          try {
-            (stream as unknown as { destroy(): void }).destroy();
-          } catch {}
-          finish('limit', false);
-          return;
-        }
-        if (chunkBytes > maxFrameBytes || frameBuffer.length + chunkText.length > maxFrameBytes) {
-          droppedFrames += 1;
-          droppedEvents += 1;
-          frameBuffer = '';
-          return;
-        }
-        frameBuffer += chunkText;
-        const frames = frameBuffer.split(/\r?\n/);
-        frameBuffer = frames.pop() ?? '';
-        for (const frame of frames) {
-          const text = frame.trim();
-          if (!text) continue;
-          try {
-            const parsed = JSON.parse(text) as Record<string, unknown>;
-            collected.push(normalizeDockerEvent(parsed));
-          } catch {
-            droppedFrames += 1;
-            droppedEvents += 1;
-          }
-          if (collected.length >= limit) {
-            (stream as unknown as { destroy(): void }).destroy();
-            finish('limit', false);
-            return;
-          }
-        }
+        resetTimer();
+        if (Buffer.isBuffer(chunk)) accumulatedBytes += chunk.length;
+        else accumulatedBytes += Buffer.byteLength(chunk, 'utf-8');
+        feedBuffer(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8'));
       });
 
       stream.on('end', () => {
         ended = true;
-        if (frameBuffer.trim()) {
-          if (frameBuffer.length > maxFrameBytes) {
-            droppedFrames += 1;
-            droppedEvents += 1;
-          } else {
-            try {
-              collected.push(
-                normalizeDockerEvent(JSON.parse(frameBuffer.trim()) as Record<string, unknown>)
-              );
-            } catch {
-              droppedFrames += 1;
-              droppedEvents += 1;
-            }
-          }
-        }
         finish('complete', true);
       });
       stream.on('error', (_err) => {
         if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        try {
+          (stream as unknown as { destroy?(): void }).destroy?.();
+        } catch {}
+        stream.removeAllListeners();
         reject(
           new DockerEngineError('Docker event stream interrupted', 'EVENT_STREAM_INTERRUPTED')
         );
       });
       stream.on('close', () => {
-        clearTimeout(timer);
-        if (!ended && !settled) finish('close', false);
+        if (settled) return;
+        if (!ended) finish('close', false);
       });
     });
   }

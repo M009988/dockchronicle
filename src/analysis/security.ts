@@ -1,4 +1,5 @@
-import type { ContainerInspection, SecurityFinding } from '../models/index.js';
+import { realpathSync } from 'node:fs';
+import type { ContainerInspection, DockerMount, SecurityFinding } from '../models/index.js';
 
 interface SecurityContext {
   containerId: string;
@@ -19,6 +20,326 @@ function finding(
     evidence: `${ctx.containerName ?? ctx.containerId}: ${evidence}`,
     explanation,
     remediation,
+  };
+}
+
+interface NormalizedPath {
+  path: string;
+  windows: boolean;
+  unc: boolean;
+  drive?: string;
+}
+
+interface SensitiveRoots {
+  exact: string[];
+  subtrees: string[];
+}
+
+const POSIX_TOP_LEVEL = new Set([
+  'boot',
+  'dev',
+  'etc',
+  'home',
+  'lib',
+  'lib64',
+  'media',
+  'mnt',
+  'opt',
+  'proc',
+  'root',
+  'run',
+  'sbin',
+  'srv',
+  'sys',
+  'tmp',
+  'usr',
+  'var',
+]);
+
+const POSIX_SENSITIVE_SUBTREES = [
+  '/proc',
+  '/sys',
+  '/dev',
+  '/etc',
+  '/boot',
+  '/var/run',
+  '/run',
+  '/root',
+  '/home',
+  '/var/lib/docker',
+  '/var/lib/containerd',
+  '/etc/docker',
+  '/etc/systemd',
+  '/lib',
+  '/lib64',
+  '/bin',
+  '/sbin',
+  '/usr',
+  '/var/log',
+];
+
+const POSIX_EXCLUDED_SUBTREES = ['/usr/local'];
+
+const SOCKET_NAMES = ['docker.sock', 'containerd.sock', 'podman.sock', 'crio.sock'];
+
+function resolveSegments(segments: string[]): string[] {
+  const resolved: string[] = [];
+  for (const segment of segments) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (resolved.length > 0) resolved.pop();
+      continue;
+    }
+    resolved.push(segment);
+  }
+  return resolved;
+}
+
+function normalizeWindowsPath(raw: string, unc: boolean): NormalizedPath {
+  if (unc) {
+    const match = /^\/\/([^/]+)\/([^/]+)(\/.*)?$/.exec(raw);
+    if (match) {
+      const server = match[1] ?? '';
+      const share = match[2] ?? '';
+      const tail = resolveSegments((match[3] ?? '').replace(/^\//, '').split('/'));
+      const path = `//${server}/${share}${tail.length > 0 ? `/${tail.join('/')}` : ''}`;
+      return { path, windows: true, unc: true };
+    }
+    const segments = resolveSegments(raw.split('/'));
+    return {
+      path: segments.length > 0 ? `//${segments.join('/')}` : '//',
+      windows: true,
+      unc: true,
+    };
+  }
+
+  const driveMatch = /^([A-Za-z]):(?:\/(.*))?$/.exec(raw);
+  if (driveMatch) {
+    const drive = (driveMatch[1] ?? '').toUpperCase();
+    const tail = resolveSegments((driveMatch[2] ?? '').split('/'));
+    return {
+      path: `${drive}:/${tail.join('/')}`,
+      windows: true,
+      unc: false,
+      drive,
+    };
+  }
+
+  const segments = resolveSegments(raw.replace(/^\/+/, '').split('/'));
+  return { path: `/${segments.join('/')}`, windows: false, unc: false };
+}
+
+function isKnownPosixTopLevel(rest: string): boolean {
+  const first = rest.split('/')[0] ?? '';
+  return POSIX_TOP_LEVEL.has(first);
+}
+
+function normalizePath(raw: string): NormalizedPath {
+  if (typeof raw !== 'string' || raw === '') return { path: '', windows: false, unc: false };
+
+  const original = raw;
+  const withSlashes = original.replace(/\\/g, '/');
+
+  const verbatim = /^\/\/\?\/(.*)$/.exec(withSlashes);
+  if (verbatim) {
+    const rest = verbatim[1] ?? '';
+    if (/^unc\//i.test(rest)) return normalizeWindowsPath(`//${rest.slice(4)}`, true);
+    return normalizeWindowsPath(rest, false);
+  }
+
+  const uncBackslash = original.startsWith('\\\\');
+  const uncForward =
+    /^\/\//.test(withSlashes) &&
+    !/^\/\/[A-Za-z]:/.test(withSlashes) &&
+    !isKnownPosixTopLevel(withSlashes.slice(2));
+
+  if (uncBackslash || uncForward) return normalizeWindowsPath(withSlashes, true);
+
+  if (/^([A-Za-z]):(?:\/|$)/.test(withSlashes)) {
+    return normalizeWindowsPath(withSlashes, false);
+  }
+
+  const segments = resolveSegments(withSlashes.replace(/^\/+/, '').split('/'));
+  return { path: `/${segments.join('/')}`, windows: false, unc: false };
+}
+
+function windowsSensitiveRoots(path: string, unc: boolean, drive?: string): SensitiveRoots {
+  if (unc) {
+    const match = /^\/\/([^/]+)\/([^/]+)/.exec(path);
+    const root = (match ? `//${match[1]}/${match[2]}` : path.replace(/\/+$/, '')).toLowerCase();
+    return {
+      exact: [root],
+      subtrees: [
+        `${root}/windows`,
+        `${root}/windows/system32`,
+        `${root}/program files`,
+        `${root}/program files (x86)`,
+        `${root}/users`,
+        `${root}/system32`,
+        `${root}/programdata`,
+        `${root}/etc`,
+        `${root}/var/run`,
+        `${root}/run`,
+        `${root}/var/lib/docker`,
+        `${root}/var/lib/containerd`,
+      ],
+    };
+  }
+
+  const root = `${(drive ?? 'C').toLowerCase()}:/`;
+  return {
+    exact: [root],
+    subtrees: [
+      `${root}windows`,
+      `${root}windows/system32`,
+      `${root}program files`,
+      `${root}program files (x86)`,
+      `${root}users`,
+      `${root}system32`,
+      `${root}programdata`,
+      `${root}etc`,
+      `${root}var/run`,
+      `${root}run`,
+      `${root}var/lib/docker`,
+      `${root}var/lib/containerd`,
+    ],
+  };
+}
+
+function isSensitivePath(raw: string): boolean {
+  const normalized = normalizePath(raw);
+  if (normalized.path === '') return false;
+
+  if (normalized.windows) {
+    const { exact, subtrees } = windowsSensitiveRoots(
+      normalized.path,
+      normalized.unc,
+      normalized.drive
+    );
+    const cmp = normalized.path.toLowerCase();
+    return (
+      exact.includes(cmp) ||
+      subtrees.some((candidate) => cmp === candidate || cmp.startsWith(`${candidate}/`))
+    );
+  }
+
+  const path = normalized.path;
+  if (path === '/') return true;
+  if (POSIX_EXCLUDED_SUBTREES.some((root) => path === root || path.startsWith(`${root}/`))) {
+    return false;
+  }
+  return POSIX_SENSITIVE_SUBTREES.some((root) => path === root || path.startsWith(`${root}/`));
+}
+
+function isSocketPath(raw: string): boolean {
+  const normalized = normalizePath(raw);
+  if (normalized.path === '') return false;
+  const base = normalized.path.split('/').pop() ?? '';
+  return SOCKET_NAMES.some((name) =>
+    normalized.windows ? base.toLowerCase() === name : base === name
+  );
+}
+
+function isWritableMount(mount: DockerMount): boolean {
+  if (mount.read_only === true) return false;
+  if (mount.read_only === false) return true;
+  return mount.read_write !== false;
+}
+
+function mountSource(mount: DockerMount): string {
+  return mount.source || mount.name || '';
+}
+
+function mountDescription(mount: DockerMount): string {
+  const source = mountSource(mount);
+  const name = mount.name && mount.name !== mount.source ? ` (name=${mount.name})` : '';
+  return `${mount.type ?? 'bind'}:${source}->${mount.destination}${name}`;
+}
+
+function looksLikeHostPath(raw: string): boolean {
+  if (raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('\\')) return true;
+  return /^[A-Za-z]:[\\/]/.test(raw);
+}
+
+function resolveExistingHostPath(raw: string): string | undefined {
+  if (!looksLikeHostPath(raw)) return undefined;
+  try {
+    return realpathSync(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+const BIND_MODES =
+  /^(?:rw|ro|z|Z|rshared|rslaved|rprivate|rbind)(?:,(?:rw|ro|z|Z|rshared|rslaved|rprivate|rbind))*$/;
+
+function parseBindSpec(spec: string): { source: string; destination: string; mode?: string } {
+  if (typeof spec !== 'string' || spec === '') return { source: spec, destination: spec };
+
+  let working = spec;
+  let mode: string | undefined;
+  const lastColon = spec.lastIndexOf(':');
+  if (lastColon !== -1) {
+    const candidate = spec.slice(lastColon + 1);
+    if (BIND_MODES.test(candidate)) {
+      mode = candidate;
+      working = spec.slice(0, lastColon);
+    }
+  }
+
+  const slashed = working.replace(/\\/g, '/');
+  const isUncSource =
+    slashed.startsWith('//') &&
+    !/^\/\/[A-Za-z]:/.test(slashed) &&
+    !isKnownPosixTopLevel(slashed.slice(2));
+  const isDriveSource = /^[A-Za-z]:\//.test(slashed);
+
+  if (isUncSource) {
+    const firstSep = slashed.indexOf('/', 2);
+    const secondSep = firstSep === -1 ? -1 : slashed.indexOf('/', firstSep + 1);
+    if (secondSep !== -1) {
+      const separator = slashed.indexOf(':', secondSep + 1);
+      if (separator !== -1) {
+        return {
+          source: working.slice(0, separator),
+          destination: working.slice(separator + 1),
+          mode,
+        };
+      }
+    }
+  }
+
+  if (isDriveSource) {
+    const separator = slashed.indexOf(':', 2);
+    if (separator !== -1) {
+      return {
+        source: working.slice(0, separator),
+        destination: working.slice(separator + 1),
+        mode,
+      };
+    }
+  }
+
+  const separator = slashed.indexOf(':');
+  if (separator === -1) return { source: slashed, destination: slashed, mode };
+  return {
+    source: working.slice(0, separator),
+    destination: working.slice(separator + 1),
+    mode,
+  };
+}
+
+function parseBindToMount(bind: string): DockerMount {
+  const parsed = parseBindSpec(bind);
+  const modeParts = (parsed.mode ?? '').split(',').filter((part) => part.length > 0);
+  const readOnly = modeParts.includes('ro');
+  return {
+    type: 'bind',
+    source: parsed.source,
+    destination: parsed.destination,
+    read_write: !readOnly,
+    read_only: readOnly,
+    mode: parsed.mode,
   };
 }
 
@@ -96,47 +417,51 @@ export function auditContainerSecurity(
         )
       );
     }
-    const mounts =
-      inspection.mounts ??
-      (host?.binds ?? []).map((bind) => {
-        const parts = bind.split(':');
-        const mode = parts.length > 2 ? parts.slice(2).join(',') : undefined;
-        return {
-          type: 'bind' as const,
-          source: parts[0] ?? '',
-          destination: parts[1] ?? parts[0] ?? '',
-          read_write: !mode?.split(',').includes('ro'),
-          read_only: mode?.split(',').includes('ro') ?? false,
-          mode,
-        };
-      });
-    const sensitiveMounts = mounts.filter((mount) => {
-      const source = mount.source;
-      const destination = mount.destination;
-      const sensitive =
-        source === '/' ||
-        ['/proc', '/sys', '/dev', '/etc', '/boot', '/var/run', '/run', '/root', '/home'].includes(
-          source
-        ) ||
-        ['/proc', '/sys', '/dev', '/etc', '/boot', '/var/run', '/run', '/root', '/home'].some(
-          (root) => destination?.startsWith(`${root}/`) || destination === root
-        );
-      return sensitive && !mount.read_only;
+
+    const useMounts = Array.isArray(inspection.mounts) && inspection.mounts.length > 0;
+    const fromBinds = !useMounts;
+    const mounts: DockerMount[] = useMounts
+      ? (inspection.mounts ?? [])
+      : Array.isArray(host?.binds)
+        ? host.binds.map(parseBindToMount)
+        : [];
+
+    const sensitiveMounts = mounts.flatMap((mount) => {
+      if (mount.type === 'tmpfs') return [];
+      if (mount.type === 'volume' || mount.type === 'image') {
+        if (isSensitivePath(mount.destination)) return [mount];
+        return looksLikeHostPath(mount.source) && isSensitivePath(mount.source) ? [mount] : [];
+      }
+      if (isSensitivePath(mount.source) || isSensitivePath(mount.destination)) return [mount];
+      // A symlinked host path can point at a sensitive directory while the
+      // lexical source looks harmless; resolve it when it exists on the host.
+      const resolved =
+        mount.type === 'bind' ? resolveExistingHostPath(mountSource(mount)) : undefined;
+      if (resolved && resolved !== mount.source && isSensitivePath(resolved)) {
+        return [{ ...mount, source: resolved }];
+      }
+      return [];
     });
+
     if (sensitiveMounts.length > 0) {
+      const anyWritable = sensitiveMounts.some(isWritableMount);
+      const sev = anyWritable ? 'high' : 'medium';
       findings.push(
         finding(
           ctx,
           'sensitive-host-mount',
-          'high',
-          `Normalized mounts include writable sensitive mounts: ${sensitiveMounts
-            .map((mount) => `${mount.source}:${mount.destination}`)
+          sev,
+          `${fromBinds ? 'HostConfig.Binds fallback' : 'Normalized mounts'} include sensitive mounts: ${sensitiveMounts
+            .map(
+              (mount) => `${mountDescription(mount)}${isWritableMount(mount) ? '' : ' (read-only)'}`
+            )
             .join(', ')}`,
-          'A bind mount exposes host-sensitive paths or devices to the container.',
+          'A mount exposes host-sensitive paths or devices to the container.',
           'Remove broad host mounts; use read-only, least-privilege mounts for only the required files.'
         )
       );
     }
+
     if (
       host?.ipc_mode &&
       host.ipc_mode !== 'private' &&
@@ -280,25 +605,38 @@ export function auditContainerSecurity(
         )
       );
     }
-    if (
-      mounts.some((mount) => {
-        const runtimeSocket =
-          /(^|\/)(docker\.sock|containerd\.sock|podman\.sock|crio\.sock)$/.test(mount.source) ||
-          /(^|\/)(docker\.sock|containerd\.sock|podman\.sock|crio\.sock)$/.test(mount.destination);
-        return runtimeSocket;
-      })
-    ) {
+
+    // docker socket detection
+    const socketMounts = mounts.filter(
+      (mount) => isSocketPath(mount.source) || isSocketPath(mount.destination)
+    );
+    if (socketMounts.length > 0) {
+      const evidenceParts = socketMounts.map((mount) => {
+        const type = mount.type ?? 'bind';
+        const source = mountSource(mount);
+        const destination = mount.destination;
+        const writable = isWritableMount(mount);
+        const name =
+          mount.name && mount.source !== '' && mount.name !== mount.source
+            ? ` (name=${mount.name})`
+            : '';
+        const where = fromBinds ? 'HostConfig.Binds' : 'Mount';
+        return `${where} (type=${type}) ${source} -> ${destination}${name}${
+          writable ? ' (writable)' : ' (read-only)'
+        }`;
+      });
       findings.push(
         finding(
           ctx,
           'docker-socket-mount',
           'critical',
-          'HostConfig.Binds includes /var/run/docker.sock',
+          evidenceParts.join('; '),
           'A mounted Docker socket grants effective Docker daemon control, including host-impacting operations.',
           'Remove the Docker socket mount. Use a purpose-built read-only proxy or authorization plugin if daemon access is unavoidable.'
         )
       );
     }
+
     if (!host?.memory || host.memory <= 0) {
       findings.push(
         finding(

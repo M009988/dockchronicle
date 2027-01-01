@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Raised the minimum supported Node.js to 22.14.0; `better-sqlite3` 13.2.0 crashes (SIGSEGV) on Node 22.12/22.13. Node 23 remains unsupported.
+- Records a `recording_gaps` row instead of silently dropping events with oversized attributes.
+- Demultiplexes Docker log streams on the stream/web path (previously only the Buffer path), accepts web `ReadableStream`s, bounds demux buffering, and flushes incomplete frames on close.
+- Makes log/event stream idle timeouts configurable (`DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`, `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS`) and uses them as engine defaults.
+- Resolves existing bind-source symlinks before sensitive-path checks and retries VACUUM during storage-limit enforcement.
+
 ## 0.1.3 - v0.1.3
 
 - Updated CI and release workflows to Node.js 24 for verified native SQLite builds.

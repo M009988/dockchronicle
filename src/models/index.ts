@@ -280,6 +280,16 @@ export interface LogOptions {
   since?: string;
   maxLines?: number;
   maxBytes?: number;
+  /** Idle/overall timeout for the log stream (default 5000). */
+  timeoutMs?: number;
+}
+
+export interface RecentEventsOptions {
+  since?: string;
+  until?: string;
+  limit?: number;
+  /** Idle timeout for the event stream (default 5000). */
+  timeoutMs?: number;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Architecture — DockChronicle
 
-**Status:** Phase 0 foundation (approved)  
+**Status:** Implemented (Layers 1-7 to the extent described)
 **Owner:** Principal Architect  
 **Layering:** Strictly layered; each layer depends only on the layers below it.
 
@@ -61,20 +61,20 @@ Defined once with Zod v4 schemas (runtime validation) and derived TypeScript typ
 
 - Environment inventory (`/info`, `/version`).
 - Container metadata (list + inspect).
-- Bounded container logs (capped lines/bytes, redacted, ANSI-stripped).
-- Docker event stream (bounded in-memory buffer for Phase 1; SQLite journal Phase 2).
+- Bounded container logs (capped lines/bytes, redacted, ANSI-stripped, configurable idle timeout; multiplexed streams are demultiplexed).
+- Docker event stream (bounded in-memory collection; optional SQLite journal in Layer 4).
 - Resource sampling (`/stats`, one-shot CPU/memory).
 - Network and volume relationships (inspect-based topology edges).
-- Environment snapshots (Phase 2).
+- Environment snapshots.
 
-### Layer 4 — Local storage (SQLite, phase 2)
+### Layer 4 — Local storage (SQLite)
 
-- `better-sqlite3` (Node.js 22.12+). Explicit opt-in recording. Configurable retention and size limits.
+- `better-sqlite3` (Node.js 22.14+; 22.12/22.13 crash and are unsupported). Explicit opt-in recording. Configurable retention and size limits.
 - Persists only allowlisted, normalized event fields. No raw logs, no env values by default.
-- Marks recording gaps on stream disconnect/reconnect. Bounded exponential backoff reconnect.
+- Records a gap when a collection is incomplete (timeout/close/error). Automatic reconnect/backoff is not implemented; collections are independent.
 - Clear local data deletion method.
 
-### Layer 5 — Analysis engine (phase 3)
+### Layer 5 — Analysis engine
 
 Deterministic rules: restart loop, confirmed OOM, suspected memory pressure, health-check failure, repeated abnormal exits, image identity change before failure, unexpected config change, shared network/volume exposure, missing/excessive resource limits.
 
@@ -95,7 +95,7 @@ src/
   docker/          DockerEngine interface, Dockerode adapter, FakeDockerEngine
   models/          Zod schemas + TS domain types
   collectors/      env, container, log, event, resource, topology, snapshot collectors
-  storage/         SQLite journal (phase 2)
+  storage/         SQLite journal
   analysis/        rules, correlation, topology, security auditor (phase 3)
   mcp/             MCP server, tool definitions, handlers, transport
   cli/             CLI commands (phase 4)

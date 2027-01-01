@@ -1,4 +1,4 @@
-import { mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import type {
@@ -9,6 +9,14 @@ import type {
 } from '../models/index.js';
 import { isSecretEnvName, redactCredentials } from '../util/redaction.js';
 import type { StorageConfig } from '../config.js';
+
+const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+const MAX_EVENT_ATTRIBUTES_BYTES = 64 * 1024;
+const ENFORCEMENT_BATCH_SIZE = 250;
+const CHECKPOINT_ATTEMPTS = 3;
+const VACUUM_ATTEMPTS = 3;
+const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+const CHECKPOINT_BUSY_TIMEOUT_MS = 100;
 
 interface StoredEventRow {
   id: string;
@@ -29,8 +37,49 @@ export interface RecordingStatus {
   gap_count: number;
   integrity: 'ok' | 'error';
   db_bytes: number;
+  wal_bytes: number;
+  total_bytes: number;
   max_db_bytes: number;
   retention_days: number;
+  storage_limit_enforced: boolean;
+  storage_limit_reason?: string;
+}
+
+export class SnapshotTooLargeError extends Error {
+  constructor(
+    public readonly sizeBytes: number,
+    public readonly maxBytes: number
+  ) {
+    super(`Snapshot is too large: ${sizeBytes} bytes exceeds ${maxBytes} bytes`);
+    this.name = 'SnapshotTooLargeError';
+  }
+}
+
+export class SnapshotSerializationError extends Error {
+  constructor(public readonly reason: string) {
+    super(`Snapshot could not be serialized: ${reason}`);
+    this.name = 'SnapshotSerializationError';
+  }
+}
+
+export class CorruptSnapshotError extends Error {
+  constructor(
+    public readonly snapshotId: string,
+    public readonly reason: string
+  ) {
+    super(`Stored snapshot ${snapshotId} is corrupted: ${reason}`);
+    this.name = 'CorruptSnapshotError';
+  }
+}
+
+export class SnapshotIntegrityError extends Error {
+  constructor(
+    public readonly snapshotId: string,
+    public readonly reason: string
+  ) {
+    super(`Stored snapshot ${snapshotId} failed integrity verification: ${reason}`);
+    this.name = 'SnapshotIntegrityError';
+  }
 }
 
 function redactAttributes(attributes: Record<string, string>): Record<string, string> {
@@ -43,6 +92,8 @@ function redactAttributes(attributes: Record<string, string>): Record<string, st
 
 export class DockChronicleJournal {
   private readonly db: Database.Database;
+  private storageLimitEnforced = true;
+  private storageLimitReason: string | undefined;
 
   constructor(private readonly config: StorageConfig) {
     if (!config.recordEvents) {
@@ -110,6 +161,18 @@ export class DockChronicleJournal {
         ...attributes,
         ...(actorAttributes ? { 'actor.attributes': JSON.stringify(actorAttributes) } : {}),
       };
+      const attributesJson = JSON.stringify(normalizedAttributes);
+      if (Buffer.byteLength(attributesJson, 'utf8') > MAX_EVENT_ATTRIBUTES_BYTES) {
+        // Record a gap instead of dropping the event silently: the event is
+        // unrepresentable in the schema, but the collection did not complete
+        // cleanly and the gap must be visible in status().
+        this.recordGap(
+          'event_attributes_too_large',
+          `event=${event.id ?? 'unknown'} type=${event.type.slice(0, 64)} action=${event.action.slice(0, 64)} ` +
+            `attributes_bytes=${Buffer.byteLength(attributesJson, 'utf8')} exceeds ${MAX_EVENT_ATTRIBUTES_BYTES}`
+        );
+        continue;
+      }
       const result = insert.run(
         crypto.randomUUID(),
         event.type.slice(0, 64),
@@ -117,7 +180,7 @@ export class DockChronicleJournal {
         actorId?.slice(0, 128) ?? null,
         event.time ?? null,
         event.time_nano ?? null,
-        JSON.stringify(normalizedAttributes).slice(0, 64 * 1024),
+        attributesJson,
         new Date().toISOString()
       );
       if (result.changes === 1) recorded++;
@@ -142,6 +205,23 @@ export class DockChronicleJournal {
   }
 
   captureSnapshot(payload: unknown): EnvironmentSnapshot {
+    let payloadJson: string;
+    try {
+      payloadJson = JSON.stringify(payload);
+    } catch (error) {
+      throw new SnapshotSerializationError(
+        error instanceof Error ? error.message : 'JSON serialization failed'
+      );
+    }
+    if (typeof payloadJson !== 'string') {
+      throw new SnapshotSerializationError('payload does not serialize to a JSON string');
+    }
+    // Enforce the limit on the exact UTF-8 bytes that will be stored, before any
+    // insert, so a too-large snapshot can never leave a partial or truncated row.
+    const payloadBytes = Buffer.byteLength(payloadJson, 'utf8');
+    if (payloadBytes > MAX_SNAPSHOT_BYTES) {
+      throw new SnapshotTooLargeError(payloadBytes, MAX_SNAPSHOT_BYTES);
+    }
     const snapshot = {
       snapshot_id: crypto.randomUUID(),
       captured_at: new Date().toISOString(),
@@ -154,11 +234,10 @@ export class DockChronicleJournal {
       VALUES(?,?,?)
     `
       )
-      .run(
-        snapshot.snapshot_id,
-        snapshot.captured_at,
-        JSON.stringify(payload).slice(0, 2 * 1024 * 1024)
-      );
+      .run(snapshot.snapshot_id, snapshot.captured_at, payloadJson);
+    // Never trust the write: read the row back and require that it parses and
+    // re-serializes to exactly the bytes that were serialized.
+    this.verifySnapshot(snapshot.snapshot_id, payloadJson);
     this.prune();
     this.enforceDatabaseLimit();
     return snapshot;
@@ -179,11 +258,9 @@ export class DockChronicleJournal {
       captured_at: string;
       payload_json: string;
     }>;
-    return rows.map((row) => ({
-      snapshot_id: row.snapshot_id,
-      captured_at: row.captured_at,
-      payload: JSON.parse(row.payload_json),
-    }));
+    // Fails fast on the first corrupt row. Corruption is reported via
+    // CorruptSnapshotError instead of being silently skipped or dropped.
+    return rows.map((row) => this.parseSnapshotRow(row));
   }
 
   getSnapshot(snapshotId: string): EnvironmentSnapshot | null {
@@ -203,11 +280,76 @@ export class DockChronicleJournal {
         }
       | undefined;
     if (!row) return null;
+    return this.parseSnapshotRow(row);
+  }
+
+  private parseSnapshotRow(row: {
+    snapshot_id: string;
+    captured_at: string;
+    payload_json: string;
+  }): EnvironmentSnapshot {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(row.payload_json);
+    } catch (error) {
+      throw new CorruptSnapshotError(
+        row.snapshot_id,
+        `invalid JSON (${Buffer.byteLength(row.payload_json, 'utf8')} bytes): ${
+          error instanceof Error ? error.message : 'unable to parse payload_json'
+        }`
+      );
+    }
     return {
       snapshot_id: row.snapshot_id,
       captured_at: row.captured_at,
-      payload: JSON.parse(row.payload_json),
+      payload,
     };
+  }
+
+  private verifySnapshot(snapshotId: string, expectedJson: string): void {
+    const row = this.db
+      .prepare('SELECT payload_json FROM snapshots WHERE snapshot_id=?')
+      .get(snapshotId) as { payload_json: string } | undefined;
+    if (!row) {
+      this.deleteSnapshotQuietly(snapshotId);
+      throw new SnapshotIntegrityError(snapshotId, 'row is missing after insert');
+    }
+    if (row.payload_json !== expectedJson) {
+      this.deleteSnapshotQuietly(snapshotId);
+      throw new SnapshotIntegrityError(
+        snapshotId,
+        `stored payload differs from the serialized payload (expected ${Buffer.byteLength(
+          expectedJson,
+          'utf8'
+        )} bytes, found ${Buffer.byteLength(row.payload_json, 'utf8')})`
+      );
+    }
+    let reserialized: string;
+    try {
+      const parsed: unknown = JSON.parse(row.payload_json);
+      reserialized = JSON.stringify(parsed);
+    } catch (error) {
+      this.deleteSnapshotQuietly(snapshotId);
+      throw new SnapshotIntegrityError(
+        snapshotId,
+        `stored payload is not valid JSON: ${error instanceof Error ? error.message : 'unknown error'}`
+      );
+    }
+    if (reserialized !== expectedJson) {
+      this.deleteSnapshotQuietly(snapshotId);
+      throw new SnapshotIntegrityError(
+        snapshotId,
+        're-serializing the stored payload does not match the serialized payload'
+      );
+    }
+  }
+
+  private deleteSnapshotQuietly(snapshotId: string): void {
+    try {
+      this.db.prepare('DELETE FROM snapshots WHERE snapshot_id=?').run(snapshotId);
+    } catch {
+      // Best-effort cleanup; the integrity error is the actionable failure.
+    }
   }
 
   compareSnapshots(baseId: string, comparisonId: string): SnapshotDiff | null {
@@ -273,12 +415,7 @@ export class DockChronicleJournal {
     } catch {
       integrity = 'error';
     }
-    let dbBytes = 0;
-    try {
-      dbBytes = statSync(this.config.dbPath).size;
-    } catch {
-      dbBytes = 0;
-    }
+    const disk = this.getDiskUsage();
     return {
       enabled: true,
       db_path: this.config.dbPath,
@@ -286,9 +423,13 @@ export class DockChronicleJournal {
       snapshot_count: snapshotCount,
       gap_count: gapCount,
       integrity,
-      db_bytes: dbBytes,
+      db_bytes: disk.dbBytes,
+      wal_bytes: disk.walBytes,
+      total_bytes: disk.totalBytes,
       max_db_bytes: this.config.maxDbBytes,
       retention_days: this.config.retentionDays,
+      storage_limit_enforced: this.storageLimitEnforced,
+      storage_limit_reason: this.storageLimitReason,
     };
   }
 
@@ -297,8 +438,15 @@ export class DockChronicleJournal {
       DELETE FROM events;
       DELETE FROM recording_gaps;
       DELETE FROM snapshots;
-      PRAGMA optimize;
     `);
+    this.checkpointWithRetry();
+    try {
+      // VACUUM reclaims space and resets the database file size
+      this.db.exec('VACUUM');
+    } catch {
+      // Enforcement below reports honestly if the file cannot be compacted.
+    }
+    this.enforceDatabaseLimit();
   }
 
   close(): void {
@@ -314,45 +462,189 @@ export class DockChronicleJournal {
   }
 
   private enforceDatabaseLimit(): void {
-    let dbBytes = 0;
-    try {
-      dbBytes = statSync(this.config.dbPath).size;
-    } catch {
+    let checkpointResult = this.checkpointWithRetry();
+    let disk = this.getDiskUsage();
+    if (disk.totalBytes <= this.config.maxDbBytes) {
+      this.storageLimitEnforced = true;
+      this.storageLimitReason = undefined;
       return;
     }
-    if (dbBytes <= this.config.maxDbBytes) return;
-    const rows = this.db
+
+    let snapshotsDeleted = 0;
+    let eventsDeleted = 0;
+    let snapshotsExhausted = false;
+    let attemptedVacuum = false;
+    let vacuumed = false;
+
+    // Delete in batches: oldest snapshots first (never the newest row), then
+    // oldest events (never the newest row), re-measuring after each batch.
+    while (disk.totalBytes > this.config.maxDbBytes) {
+      if (!snapshotsExhausted) {
+        const deleted = this.deleteOldestSnapshots(ENFORCEMENT_BATCH_SIZE);
+        if (deleted > 0) {
+          snapshotsDeleted += deleted;
+          checkpointResult = this.checkpointWithRetry();
+          disk = this.getDiskUsage();
+          if (disk.totalBytes <= this.config.maxDbBytes) {
+            this.storageLimitEnforced = true;
+            this.storageLimitReason = undefined;
+            return;
+          }
+          continue;
+        }
+        snapshotsExhausted = true;
+      }
+
+      const deleted = this.deleteOldestEvents(ENFORCEMENT_BATCH_SIZE);
+      if (deleted === 0) break;
+      eventsDeleted += deleted;
+      checkpointResult = this.checkpointWithRetry();
+      disk = this.getDiskUsage();
+      if (disk.totalBytes <= this.config.maxDbBytes) {
+        this.storageLimitEnforced = true;
+        this.storageLimitReason = undefined;
+        return;
+      }
+    }
+
+    if (disk.totalBytes > this.config.maxDbBytes) {
+      const freelist =
+        (this.db.pragma('freelist_count') as Array<{ freelist_count: number }>)[0]
+          ?.freelist_count ?? 0;
+      if (snapshotsDeleted + eventsDeleted > 0 || freelist > 0) {
+        attemptedVacuum = true;
+        vacuumed = this.vacuumSafely();
+        if (vacuumed) {
+          checkpointResult = this.checkpointWithRetry();
+          disk = this.getDiskUsage();
+        }
+      }
+    }
+
+    if (disk.totalBytes <= this.config.maxDbBytes) {
+      this.storageLimitEnforced = true;
+      this.storageLimitReason = undefined;
+      return;
+    }
+
+    const snapshotCount = this.countRows('snapshots');
+    const eventCount = this.countRows('events');
+    const notes: string[] = [];
+    if (checkpointResult.busy) notes.push('WAL checkpoint is still busy');
+    if (attemptedVacuum && !vacuumed) notes.push('VACUUM could not be completed');
+    this.storageLimitEnforced = false;
+    this.storageLimitReason =
+      `Storage limit cannot be enforced: measured total disk usage is ${disk.totalBytes} bytes ` +
+      `(db ${disk.dbBytes}, wal ${disk.walBytes}, shm ${disk.shmBytes}), above the ` +
+      `${this.config.maxDbBytes}-byte limit, with ${snapshotCount} snapshot(s) and ${eventCount} ` +
+      `event(s) remaining after deleting ${snapshotsDeleted} snapshot(s) and ${eventsDeleted} ` +
+      `event(s) while retaining the most recently inserted snapshot and event.` +
+      (notes.length > 0 ? ` ${notes.join(' ')}` : '') +
+      ` The retained rows and SQLite's minimum database footprint exceed the limit.`;
+  }
+
+  private checkpointWithRetry(): { busy: boolean } {
+    const current = this.db.pragma('busy_timeout') as Array<{ timeout: number }>;
+    const previousTimeout = current[0]?.timeout ?? DEFAULT_BUSY_TIMEOUT_MS;
+    let busy = false;
+    // Bound how long a checkpoint waits for readers/writers so enforcement
+    // cannot stall for the connection-wide busy timeout when another connection
+    // holds a lock. The timeout is restored afterwards.
+    this.db.pragma(`busy_timeout = ${CHECKPOINT_BUSY_TIMEOUT_MS}`);
+    try {
+      for (let attempt = 0; attempt < CHECKPOINT_ATTEMPTS; attempt++) {
+        try {
+          const result = this.db.pragma('wal_checkpoint(TRUNCATE)') as unknown;
+          if (!this.checkpointIsBusy(result)) return { busy: false };
+          busy = true;
+        } catch {
+          busy = true;
+        }
+      }
+    } finally {
+      this.db.pragma(`busy_timeout = ${previousTimeout}`);
+    }
+    return { busy };
+  }
+
+  private checkpointIsBusy(result: unknown): boolean {
+    const candidate = (Array.isArray(result) ? result[0] : result) as
+      { busy?: number | boolean } | undefined;
+    return candidate?.busy ? true : false;
+  }
+
+  private vacuumSafely(): boolean {
+    for (let attempt = 0; attempt < VACUUM_ATTEMPTS; attempt++) {
+      try {
+        this.db.exec('VACUUM');
+        return true;
+      } catch {
+        // Retry once the WAL checkpoint releases any reader/writer lock.
+        this.checkpointWithRetry();
+      }
+    }
+    return false;
+  }
+
+  private deleteOldestSnapshots(limit: number): number {
+    if (limit <= 0) return 0;
+    const result = this.db
       .prepare(
         `
-      SELECT snapshot_id,captured_at FROM snapshots ORDER BY captured_at ASC LIMIT 100
+      DELETE FROM snapshots
+      WHERE rowid IN (
+        SELECT rowid FROM snapshots
+        WHERE rowid != (SELECT MAX(rowid) FROM snapshots)
+        ORDER BY captured_at ASC, rowid ASC
+        LIMIT ?
+      )
     `
       )
-      .all() as Array<{ snapshot_id: string }>;
-    for (const row of rows) {
-      this.db.prepare('DELETE FROM snapshots WHERE snapshot_id=?').run(row.snapshot_id);
-      try {
-        dbBytes = statSync(this.config.dbPath).size;
-      } catch {
-        break;
-      }
-      if (dbBytes <= this.config.maxDbBytes) return;
-    }
-    const events = this.db
+      .run(limit);
+    return result.changes;
+  }
+
+  private deleteOldestEvents(limit: number): number {
+    if (limit <= 0) return 0;
+    const result = this.db
       .prepare(
         `
-      SELECT id FROM events ORDER BY recorded_at ASC LIMIT 100
+      DELETE FROM events
+      WHERE rowid IN (
+        SELECT rowid FROM events
+        WHERE rowid != (SELECT MAX(rowid) FROM events)
+        ORDER BY recorded_at ASC, rowid ASC
+        LIMIT ?
+      )
     `
       )
-      .all() as Array<{ id: string }>;
-    for (const row of events) {
-      this.db.prepare('DELETE FROM events WHERE id=?').run(row.id);
-      try {
-        dbBytes = statSync(this.config.dbPath).size;
-      } catch {
-        break;
-      }
-      if (dbBytes <= this.config.maxDbBytes) return;
-    }
+      .run(limit);
+    return result.changes;
+  }
+
+  private countRows(table: 'snapshots' | 'events'): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as {
+      count: number;
+    };
+    return row.count;
+  }
+
+  private getDiskUsage(): {
+    dbBytes: number;
+    walBytes: number;
+    shmBytes: number;
+    totalBytes: number;
+  } {
+    const size = (path: string): number => (existsSync(path) ? statSync(path).size : 0);
+    const dbBytes = size(this.config.dbPath);
+    const walBytes = size(`${this.config.dbPath}-wal`);
+    const shmBytes = size(`${this.config.dbPath}-shm`);
+    return {
+      dbBytes,
+      walBytes,
+      shmBytes,
+      totalBytes: dbBytes + walBytes + shmBytes,
+    };
   }
 }
 

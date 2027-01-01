@@ -141,6 +141,35 @@ export function boundWithNotice(
 ): { output: string; truncated: boolean } {
   const result = boundOutput(text, maxLines, maxBytes);
   if (!result.truncated) return { output: result.content, truncated: false };
+  const encoder = new TextEncoder();
   const notice = `\n... [output bounded: ${result.lines} lines, ${result.bytes} bytes; truncated]`;
-  return { output: result.content + notice, truncated: true };
+  let content = result.content;
+  // Trim content so the notice fits; if even the minimal marker cannot fit,
+  // fall back to an empty prefix plus the shortest marker that does.
+  const fit = (value: string, max: number): string => {
+    if (encoder.encode(value).length <= max) return value;
+    let low = 0;
+    let high = value.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (encoder.encode(value.slice(0, mid)).length <= max) low = mid;
+      else high = mid - 1;
+    }
+    return value.slice(0, low);
+  };
+  if (maxBytes <= 0) return { output: '', truncated: true };
+  const allowed = Math.max(0, maxBytes - encoder.encode(notice).length);
+  content = fit(content, allowed);
+  let output = content + notice;
+  if (encoder.encode(output).length > maxBytes) {
+    const minimal = '... [truncated]';
+    const minimalAllowed = Math.max(0, maxBytes - encoder.encode(content).length);
+    output = content + fit(minimal, minimalAllowed);
+  }
+  if (encoder.encode(output).length > maxBytes) {
+    content = fit(content, Math.max(0, maxBytes - encoder.encode('... [truncated]').length));
+    output =
+      content + fit('... [truncated]', Math.max(0, maxBytes - encoder.encode(content).length));
+  }
+  return { output: fit(output, maxBytes), truncated: true };
 }

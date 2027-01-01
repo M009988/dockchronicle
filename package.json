@@ -35,7 +35,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:real-docker": "DOCKCHRONICLE_REAL_DOCKER_INTEGRATION=1 vitest run tests/integration",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "lint": "eslint src tests",
     "lint:fix": "eslint src tests --fix",
     "format": "prettier --check src tests docs",
@@ -59,7 +59,7 @@
   "author": "DockChronicle maintainers",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.14.0 <23.0.0 || >=24.0.0"
   },
   "publishConfig": {
     "access": "public"

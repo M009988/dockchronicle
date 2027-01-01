@@ -1,67 +1,49 @@
 # Roadmap — DockChronicle
 
-**Status:** Phase 0 foundation (approved)  
+**Status:** Documentation hardening pass
 **Owner:** Principal Architect
 
-## Phase 0 — Foundation (current)
+## Status legend
 
-- Repository inspection (LICENSE, README).
-- Product requirements (docs/PRODUCT_REQUIREMENTS.md).
-- Architecture (docs/ARCHITECTURE.md).
-- Threat model (docs/THREAT_MODEL.md).
-- Security model (docs/SECURITY_MODEL.md).
-- Roadmap (this file) + decision log (docs/DECISIONS.md).
-- Expanded README, SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, CHANGELOG.md.
+Status values: **Implemented**, **Partial**, **Planned**.
 
-**Exit criteria:** Docs reviewed; tech stack pinned; project scaffolding compiles; lint/typecheck pass (vacuously, no source yet).
+## Status table
 
-## Phase 1 — Docker adapter, models, MCP server, basic inspection tools
+| Area                                                                                    | Status                | Notes / evidence                                                                                                      |
+| --------------------------------------------------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Read-only Docker adapter + MCP/CLI                                                      | Implemented           | `DockerEngine` interface, `DockerodeEngine`, `FakeDockerEngine`; MCP STDIO server; CLI commands.                      |
+| Normalized models / redaction / bounds                                                  | Implemented           | Zod v4 models; redacted env/logs; bounded outputs.                                                                    |
+| Opt-in SQLite events / snapshots / gaps                                                 | Implemented           | `better-sqlite3`; opt-in recording; snapshots; gap recording.                                                         |
+| Retention + DB size limits (WAL/checkpoint/deletion)                                    | Implemented           | Configurable retention and size limits; WAL-inclusive accounting; checkpoint/compaction; honest unenforced reporting. |
+| Event stream framing / limits / completeness                                            | Implemented           | Framed event collection; bounded buffers; completeness tracking.                                                      |
+| Log stream bounds / redaction / memory safety                                           | Implemented           | Line/byte caps; redaction; ANSI stripping; bounded memory.                                                            |
+| Security audit (namespaces, capabilities, mounts, sockets, paths, ports, users, limits) | Implemented           | `audit_runtime_security` tool.                                                                                        |
+| Topology                                                                                | Implemented           | `map_runtime_topology`; `RuntimeNode`/`RuntimeEdge` graph.                                                            |
+| Incident rules                                                                          | Implemented (partial) | Restart loop + confirmed OOM confirmed; other rules may be partial — verify per rule.                                 |
+| Packaging / CI / release                                                                | Implemented           | npm packaging; GitHub Actions; MCPB packaging.                                                                        |
+| Node 22.14 / 24 support                                                                 | Implemented           | `better-sqlite3` verified on Node 22.14 and 24; 22.12/22.13 crash and are unsupported.                                |
+| Automatic reconnect / backoff after stream loss                                         | Partial               | Gap recording exists; automatic reconnect/backoff not fully implemented.                                              |
+| MCP Apps                                                                                | Planned               | Optional, not implemented.                                                                                            |
+| MCP Skills                                                                              | Planned               | Optional, not implemented.                                                                                            |
+| Watch mode                                                                              | Partial / Planned     | CLI `watch` may be partial; verify.                                                                                   |
+| Advanced correlation                                                                    | Partial / Planned     | Basic correlation implemented; advanced correlation pending.                                                          |
+| CVE scanning                                                                            | Planned               | Out of scope.                                                                                                         |
+| Real-time alerting                                                                      | Planned               | Out of scope.                                                                                                         |
 
-- `DockerEngine` interface + `DockerodeEngine` adapter (Unix socket + Windows named pipe; API version negotiation; no child_process; no exec).
-- Normalized domain models with Zod v4: `DockerEnvironment`, `ContainerSummary`, `ContainerInspection`, `DockerEvent`, `ResourceSample`, `EvidenceRecord`, `DiagnosticFinding`.
-- `FakeDockerEngine` test double + recorded Docker API fixtures.
-- MCP STDIO server (`@modelcontextprotocol/server` v2) over `StdioServerTransport`.
-- Tools: `get_runtime_overview`, `list_containers`, `inspect_container`, `get_recent_events`, `get_container_logs`, `sample_container_resources`, `map_runtime_topology` (basic), `investigate_container_incident` (restart loop + confirmed OOM).
-- Bounded, redacted log output; ANSI stripping; credential redaction.
-- Unit + contract tests run without Docker. Optional integration tests gated on explicit `DOCKER_HOST`; read-only only.
+## Destructive local deletion clarification
 
-**MVP acceptance criteria:** docs/PRODUCT_REQUIREMENTS.md section 8.
+`delete_recorded_data` (MCP tool, requires `confirm`), CLI `delete-recorded --confirm`, and the journal `deleteAll` path **delete local recorded data only** (events, snapshots, gaps). This operation is **destructive and irreversible** for that local data. It does **not** mutate Docker resources. All Docker resource operations remain read-only; DockChronicle exposes no Docker create/start/stop/restart/remove/exec/pull/push/build/prune or arbitrary API proxy.
 
-## Phase 2 — Opt-in SQLite event recording, retention, snapshots
+## Phase status (historical phases, current reality)
 
-- **Implemented:** `node:sqlite` local event journal; explicit opt-in recording.
-- **Implemented:** allowlisted normalized event fields; no raw logs or env values.
-- **Implemented:** configurable retention and database size limits.
-- **Implemented:** `capture_environment_snapshot`, `compare_environment_snapshots`, `export_diagnostic_bundle`, `get_recording_status`, and `delete_recorded_data` tools.
-- **Partial:** recording-gap reporting is implemented for bounded event collection; reconnect backoff remains future work.
-
-## Phase 3 — Incident correlation, topology, security auditing
-
-- Deterministic rules: restart loop, confirmed OOM, suspected memory pressure, health-check failure, repeated abnormal exits, image identity change before failure, unexpected config change, shared network/volume exposure, missing/excessive resource limits.
-- `RuntimeNode`/`RuntimeEdge` typed graph (container↔image/network/volume/compose/port).
-- `audit_runtime_security` tool (privileged, host net/PID/IPC, capabilities, socket mounts, user identity, resource limits, published ports, health checks).
-- Evidence-backed `DiagnosticFinding` output contract.
-- Topology and blast-radius analysis (relationship observed, not inferred).
-
-## Phase 4 — CLI, npm packaging, MCPB
-
-- CLI reusing Layer 3/5/6 services: overview, incident, audit, topology, snapshot, diff, watch.
-- npm package; pinned versions; lockfile committed.
-- MCPB for Claude Desktop local packaging.
-
-## Phase 5 — Optional MCP Apps (incident timeline, topology graph)
-
-- MCP Apps for visual incident timeline and topology graph (optional, future).
-
-## Phase 6 — Optional MCP Skills and advanced integrations
-
-- MCP Skills and advanced integrations (optional, future).
-
-## Phase 7 — Release automation, documentation, contributor experience
-
-- GitHub Actions: tests, typecheck, lint, dependency audit, security analysis, OpenSSF Scorecard.
-- Dependabot. Reproducible release instructions. Example incident fixtures. Issue/PR templates.
+- Phase 1 (Docker adapter, models, MCP/CLI, inspection tools): **Implemented.**
+- Phase 2 (opt-in SQLite recording, retention, snapshots): **Implemented** (better-sqlite3, not `node:sqlite`).
+- Phase 3 (incident rules, topology, security audit): **Implemented** (to the extent described; verify individual rules).
+- Phase 4 (CLI, packaging, MCPB): **Implemented.**
+- Phase 5 (MCP Apps): **Planned.**
+- Phase 6 (MCP Skills, advanced integrations): **Planned.**
+- Phase 7 (release automation, docs, contributor experience): **Implemented / Partial.**
 
 ## Tracking
 
-Unimplemented requirements from later phases are documented here and in code as `TODO(NNNN): <phase>` tracking comments, never as fake stubs that claim to work.
+Unimplemented requirements are tracked here and in code as `TODO(NNNN): <phase>` comments, never as fake stubs.
