@@ -2,7 +2,7 @@
 
 ## Troubleshooting
 
-Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml) and include:
+Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) and include:
 
 - DockChronicle version
 - Node.js and Docker versions

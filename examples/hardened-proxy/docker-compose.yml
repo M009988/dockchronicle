@@ -1,0 +1,55 @@
+name: dockchronicle-hardened
+
+networks:
+  proxy:
+    internal: true
+
+volumes:
+  dockchronicle-proxy-socket:
+
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    networks:
+      - proxy
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      PING: "1"
+      VERSION: "1"
+      INFO: "1"
+      CONTAINERS: "1"
+      EVENTS: "1"
+      POST: "0"
+
+  proxy-bridge:
+    image: alpine/socat:latest
+    restart: unless-stopped
+    networks:
+      - proxy
+    volumes:
+      - dockchronicle-proxy-socket:/run/dockchronicle
+    command:
+      - sh
+      - -c
+      - rm -f /run/dockchronicle/docker.sock; exec socat UNIX-LISTEN:/run/dockchronicle/docker.sock,fork,reuseaddr TCP:docker-proxy:2375
+    depends_on:
+      - docker-proxy
+
+  dockchronicle:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    networks:
+      - proxy
+    volumes:
+      - dockchronicle-proxy-socket:/run/dockchronicle
+    environment:
+      DOCKCHRONICLE_SECURITY_PROFILE: hardened
+      DOCKCHRONICLE_FILTERED_DOCKER_SOCKET: /run/dockchronicle/docker.sock
+      DOCKCHRONICLE_REQUEST_TIMEOUT_MS: "10000"
+      DOCKCHRONICLE_MAX_LOG_LINES: "200"
+      DOCKCHRONICLE_MAX_LOG_BYTES: "65536"
+      DOCKCHRONICLE_MAX_EVENT_LINES: "200"

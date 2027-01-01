@@ -1,14 +1,15 @@
 ## Summary
 
-- Add a concise summary here.
+- Add a concise summary of the change.
+- Explain why it is needed.
 
 ## Verification
 
 - [ ] `npm test`
 - [ ] `npm run typecheck`
 - [ ] `npm run lint`
-- [ ] `npm run format`
 - [ ] `npm run build`
-- [ ] `npm audit`
+- [ ] Secret redaction verification completed
+- [ ] Documentation updated
 - [ ] No Docker mutation is introduced
-- [ ] Credentials and sensitive values are redacted
+- [ ] MCP schemas and CLI flags match the implementation

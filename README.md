@@ -53,6 +53,124 @@ dockchronicle audit --all
 
 All CLI output is JSON.
 
+<details>
+<summary><code>dockchronicle incident checkout-api</code></summary>
+
+```json
+{
+  "container_id": "a1b2c3d4e5f6",
+  "container_name": "checkout-api",
+  "title": "Incident investigation: a1b2c3d4e5f6",
+  "summary": "1 finding(s) detected.",
+  "generated_at": "2027-01-01T12:00:00.000Z",
+  "findings": [
+    {
+      "finding_id": "3a7d8c5b-4b44-4d32-9ca1-4e5c6e5f8a11",
+      "rule_id": "confirmed-oom",
+      "title": "Confirmed OOM termination",
+      "severity": "high",
+      "confidence": "confirmed",
+      "explanation": "Container state reports OOMKilled=true and the event stream contains an OOM-related termination event.",
+      "observed_facts": [
+        "Container state reports OOMKilled=true.",
+        "Container exited with code 137 (SIGKILL).",
+        "Docker event stream contains 1 OOM-related event(s) for this container."
+      ],
+      "evidence_ids": [
+        "a4b7e8d2-5bd8-4a33-a9eb-6eb0fc0eea02",
+        "b52cc2db-9f3f-4c60-a05e-77f1a9c21b18"
+      ],
+      "timestamps": {
+        "observed_at": "2027-01-01T12:00:00.000Z"
+      },
+      "affected_entities": [
+        {
+          "type": "container",
+          "id": "a1b2c3d4e5f6",
+          "name": "checkout-api"
+        }
+      ],
+      "alternative_possibilities": [],
+      "recommended_next_steps": [
+        "Inspect container logs for out-of-memory messages immediately before termination.",
+        "Review host and container memory limits.",
+        "Check for recent image or configuration changes that increased memory use."
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "a4b7e8d2-5bd8-4a33-a9eb-6eb0fc0eea02",
+      "source": "docker:container:inspect:a1b2c3d4e5f6",
+      "timestamp": "2027-01-01T12:00:00.000Z",
+      "payload": {
+        "state": {
+          "status": "exited",
+          "running": false,
+          "paused": false,
+          "restarting": false,
+          "oom_killed": true,
+          "exit_code": 137
+        },
+        "restart_count": 4
+      }
+    },
+    {
+      "evidence_id": "b52cc2db-9f3f-4c60-a05e-77f1a9c21b18",
+      "source": "docker:events:a1b2c3d4e5f6",
+      "timestamp": "2027-01-01T12:00:00.000Z",
+      "payload": {
+        "event_count": 1
+      }
+    }
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary><code>dockchronicle audit --all</code></summary>
+
+```json
+{
+  "containers_scanned": 2,
+  "count": 4,
+  "findings": [
+    {
+      "rule": "docker-socket-mount",
+      "severity": "critical",
+      "evidence": "checkout-api: HostConfig.Binds includes /var/run/docker.sock",
+      "explanation": "A mounted Docker socket grants effective Docker daemon control.",
+      "remediation": "Remove the Docker socket mount. Use a purpose-built read-only proxy or authorization plugin."
+    },
+    {
+      "rule": "seccomp-unconfined",
+      "severity": "critical",
+      "evidence": "checkout-api: HostConfig.SecurityOpt=seccomp=unconfined",
+      "explanation": "The container has no seccomp syscall filtering.",
+      "remediation": "Use the default or a constrained seccomp profile."
+    },
+    {
+      "rule": "missing-memory-limit",
+      "severity": "medium",
+      "evidence": "worker: HostConfig.Memory is unset or zero",
+      "explanation": "The container can consume unbounded memory relative to its host or cgroup.",
+      "remediation": "Set a memory limit appropriate for the workload."
+    },
+    {
+      "rule": "loopback-published-ports",
+      "severity": "low",
+      "evidence": "worker: 1 loopback-only port binding(s) are published",
+      "explanation": "Loopback-only bindings reduce exposure but still allow host-local access.",
+      "remediation": "Prefer no published port where possible or use a local reverse proxy."
+    }
+  ]
+}
+```
+
+</details>
+
 Until the package is first published to npm, do not use `npm install -g dockchronicle` or `npx dockchronicle`; both currently require a published registry package. The repository release workflow publishes the package after a GitHub Release is published and `NPM_TOKEN` is configured.
 
 ## MCP
@@ -66,6 +184,49 @@ npm start
 Configure an MCP client to launch `npx dockchronicle` or `node dist/mcp/server.js`.
 
 See [MCP setup examples](docs/MCP_SETUP.md) for VS Code and Claude Desktop.
+
+### Claude Desktop
+
+Add this entry to `claude_desktop_config.json`. Replace the source path with the absolute checkout path on your machine:
+
+```json
+{
+  "mcpServers": {
+    "dockchronicle": {
+      "command": "node",
+      "args": ["/absolute/path/to/dockchronicle/dist/mcp/server.js"],
+      "env": {
+        "DOCKER_HOST": "unix:///var/run/docker.sock",
+        "DOCKCHRONICLE_SECURITY_PROFILE": "local-direct"
+      }
+    }
+  }
+}
+```
+
+### VS Code
+
+Add this entry to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "dockchronicle": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${workspaceFolder}/dist/mcp/server.js"
+      ],
+      "env": {
+        "DOCKER_HOST": "unix:///var/run/docker.sock",
+        "DOCKCHRONICLE_SECURITY_PROFILE": "local-direct"
+      }
+    }
+  }
+}
+```
+
+After editing either configuration, restart the MCP client and run `npm run build` from the checkout first.
 
 ### Tools
 
@@ -104,6 +265,8 @@ Default endpoint: `/var/run/docker.sock`
 Unauthenticated remote TCP access is rejected.
 
 Docker socket access is highly privileged and is not made safe merely by mounting it read-only. See [Security Model](docs/SECURITY_MODEL.md) and [Threat Model](docs/THREAT_MODEL.md).
+
+For a deployment reference that keeps the raw Docker socket inside a filtered proxy and exposes only a proxy bridge socket to DockChronicle, see [the hardened proxy Compose example](examples/hardened-proxy/docker-compose.yml).
 
 ## Development
 
