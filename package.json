@@ -1,6 +1,6 @@
 {
   "name": "dockchronicle",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": false,
   "mcpName": "io.github.M009988/dockchronicle",
   "description": "Local-first Docker runtime incident intelligence exposed through MCP and a read-only JSON CLI.",
