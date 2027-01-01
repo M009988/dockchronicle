@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig, resolveDockerOptions } from '../../src/config.js';
 import { createDockerodeEngine } from '../../src/docker/dockerode.js';
+import Docker from 'dockerode';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
@@ -37,6 +38,41 @@ describe.skipIf(!enabled)('real Docker integration', () => {
       expect(output.container_id).toBe(containers[0].id);
       expect(output.logs.length).toBeLessThanOrEqual(1024);
     } finally {
+      await engine.close();
+    }
+  });
+
+  it('streams real container logs through the follow path when an image is available', async () => {
+    const config = loadConfig();
+    const options = resolveDockerOptions(config);
+    const docker = new Docker(options as Docker.DockerOptions);
+    const images = await docker.listImages({ filters: { reference: ['alpine:latest'] } });
+    if (images.length === 0) return;
+
+    const engine = createDockerodeEngine(options);
+    const container = await docker.createContainer({
+      Image: 'alpine:latest',
+      Cmd: ['sh', '-c', "printf 'first\\n'; printf 'second\\n'"],
+    });
+    let containerId: string | undefined;
+    try {
+      await container.start();
+      containerId = container.id;
+      const output = await engine.containerLogs(containerId, {
+        tail: 100,
+        maxLines: 100,
+        maxBytes: 10000,
+        timeoutMs: 8000,
+      });
+      expect(output.logs).toContain('first');
+      expect(output.logs).toContain('second');
+      expect(output.bytes).toBe(Buffer.byteLength(output.logs, 'utf8'));
+    } finally {
+      if (containerId)
+        await docker
+          .getContainer(containerId)
+          .remove({ force: true })
+          .catch(() => {});
       await engine.close();
     }
   });

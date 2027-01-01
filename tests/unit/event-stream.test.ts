@@ -467,9 +467,10 @@ describe('Docker event stream correctness', () => {
   it('drops oversized frames but preserves other valid frames in the same chunk', async () => {
     const engine = new DockerodeEngine(baseOpts);
     const validEvent = { Type: 'container', Action: 'start', Attributes: {}, time: 1 };
+    const validEvent2 = { Type: 'container', Action: 'stop', Attributes: {}, time: 2 };
     const validChunk = makeEventFrame(validEvent);
     const oversizedChunk = makeOversizedFrame();
-    const mixedChunk = Buffer.concat([validChunk, oversizedChunk, validChunk]);
+    const mixedChunk = Buffer.concat([validChunk, oversizedChunk, makeEventFrame(validEvent2)]);
 
     const stream = makeMockStream([{ type: 'data', payload: mixedChunk }, { type: 'end' }]);
     setDocker(engine, () => Promise.resolve(stream));
@@ -506,9 +507,10 @@ describe('Docker event stream correctness', () => {
   it('drops malformed frames but preserves valid frames', async () => {
     const engine = new DockerodeEngine(baseOpts);
     const validEvent = { Type: 'container', Action: 'start', Attributes: {}, time: 1 };
+    const validEvent2 = { Type: 'container', Action: 'stop', Attributes: {}, time: 2 };
     const validChunk = makeEventFrame(validEvent);
     const malformedChunk = Buffer.from('{ not valid json }\n', 'utf-8');
-    const mixedChunk = Buffer.concat([validChunk, malformedChunk, validChunk]);
+    const mixedChunk = Buffer.concat([validChunk, malformedChunk, makeEventFrame(validEvent2)]);
 
     const stream = makeMockStream([{ type: 'data', payload: mixedChunk }, { type: 'end' }]);
     setDocker(engine, () => Promise.resolve(stream));
@@ -529,19 +531,19 @@ describe('Docker event stream correctness', () => {
     const stream = makeMockStream([{ type: 'data', payload: validChunk }, { type: 'close' }]);
     setDocker(engine, () => Promise.resolve(stream));
 
-    const collection = await engine.recentEvents({ limit: 10 });
+    const collection = await engine.recentEvents({ limit: 10, reconnect: false });
     expect(collection.events).toHaveLength(1);
     expect(collection.complete).toBe(false);
     expect(collection.reason).toBe('close');
   });
 
-  it('reports incomplete collection on stream error', async () => {
+  it('reports incomplete collection on stream error when reconnecting is disabled', async () => {
     const engine = new DockerodeEngine(baseOpts);
 
     const stream = makeMockStream([{ type: 'error', err: new Error('stream interrupted') }]);
     setDocker(engine, () => Promise.resolve(stream));
 
-    await expect(engine.recentEvents({ limit: 10 })).rejects.toThrow(
+    await expect(engine.recentEvents({ limit: 10, reconnect: false })).rejects.toThrow(
       'Docker event stream interrupted'
     );
   });
@@ -568,19 +570,19 @@ describe('Docker event stream correctness', () => {
 
   it('tracks accumulated bytes across all chunks', async () => {
     const engine = new DockerodeEngine(baseOpts);
-    const event = { Type: 'container', Action: 'start', Attributes: {}, time: 1 };
-    const chunk = makeEventFrame(event);
+    const chunk = (time: number) =>
+      makeEventFrame({ Type: 'container', Action: 'start', Attributes: {}, time });
 
     const stream = makeMockStream([
-      { type: 'data', payload: chunk },
-      { type: 'data', payload: chunk },
-      { type: 'data', payload: chunk },
+      { type: 'data', payload: chunk(1) },
+      { type: 'data', payload: chunk(2) },
+      { type: 'data', payload: chunk(3) },
       { type: 'end' },
     ]);
     setDocker(engine, () => Promise.resolve(stream));
 
     const collection = await engine.recentEvents({ limit: 10 });
-    expect(collection.accumulated_bytes).toBe(chunk.length * 3);
+    expect(collection.accumulated_bytes).toBe(chunk(1).length * 3);
     expect(collection.events).toHaveLength(3);
   });
 
@@ -681,7 +683,7 @@ describe('Docker event stream correctness', () => {
     ]);
     setDocker(engine, () => Promise.resolve(stream));
 
-    const collection = await engine.recentEvents({ limit: 100 });
+    const collection = await engine.recentEvents({ limit: 100, reconnect: false });
     expect(collection.events).toHaveLength(1);
     expect(collection.complete).toBe(false);
     expect(collection.reason).toBe('close');
@@ -807,5 +809,217 @@ describe('Docker event stream correctness', () => {
     expect(collection.reason).toBe('timeout');
     expect(wasDestroyed()).toBe(true);
     vi.useRealTimers();
+  });
+
+  it('reconnects after a stream close and dedupes replayed events', async () => {
+    const engine = new DockerodeEngine(baseOpts);
+    const firstEvent = { Type: 'container', Action: 'start', Attributes: { id: 'a' }, time: 1 };
+    const secondEvent = { Type: 'container', Action: 'stop', Attributes: { id: 'b' }, time: 2 };
+    const streams: Array<() => NodeJS.ReadableStream> = [
+      () =>
+        makeMockStream([{ type: 'data', payload: makeEventFrame(firstEvent) }, { type: 'close' }]),
+      () =>
+        makeMockStream([
+          { type: 'data', payload: makeEventFrame(firstEvent) },
+          { type: 'data', payload: makeEventFrame(secondEvent) },
+          { type: 'end' },
+        ]),
+    ];
+    const calls: Array<{ since?: number; until?: number }> = [];
+    let call = 0;
+    (
+      engine as unknown as {
+        docker: {
+          getEvents: (options: {
+            since?: number;
+            until?: number;
+          }) => Promise<NodeJS.ReadableStream>;
+        };
+      }
+    ).docker = {
+      getEvents: async (options) => {
+        calls.push(options);
+        const stream = streams[Math.min(call, streams.length - 1)]();
+        call += 1;
+        return stream;
+      },
+    };
+
+    const collection = await engine.recentEvents({
+      limit: 10,
+      baseReconnectDelayMs: 1,
+      maxReconnectDelayMs: 5,
+    });
+
+    expect(collection.events.map((event) => event.action)).toEqual(['start', 'stop']);
+    expect(collection.complete).toBe(true);
+    expect(collection.reason).toBe('complete');
+    expect(collection.reconnect_attempts).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.since).toBeUndefined();
+    // The replay overlap starts one second before the last accepted event.
+    expect(calls[1]?.since).toBe(0);
+  });
+
+  it('reconnects after a stream error and retains partial events', async () => {
+    const engine = new DockerodeEngine(baseOpts);
+    const firstEvent = { Type: 'container', Action: 'start', Attributes: { id: 'a' }, time: 1 };
+    const secondEvent = { Type: 'container', Action: 'stop', Attributes: { id: 'b' }, time: 2 };
+    const streams: Array<() => NodeJS.ReadableStream> = [
+      () =>
+        makeMockStream([
+          { type: 'data', payload: makeEventFrame(firstEvent) },
+          { type: 'error', err: new Error('socket closed') },
+        ]),
+      () =>
+        makeMockStream([{ type: 'data', payload: makeEventFrame(secondEvent) }, { type: 'end' }]),
+    ];
+    let call = 0;
+    (
+      engine as unknown as {
+        docker: {
+          getEvents: (options: unknown) => Promise<NodeJS.ReadableStream>;
+        };
+      }
+    ).docker = {
+      getEvents: async () => {
+        const stream = streams[Math.min(call, streams.length - 1)]();
+        call += 1;
+        return stream;
+      },
+    };
+
+    const collection = await engine.recentEvents({
+      limit: 10,
+      baseReconnectDelayMs: 1,
+      maxReconnectDelayMs: 5,
+    });
+
+    expect(collection.events.map((event) => event.action)).toEqual(['start', 'stop']);
+    expect(collection.complete).toBe(true);
+    expect(collection.reason).toBe('complete');
+    expect(collection.reconnect_attempts).toBe(1);
+  });
+
+  it('resolves with reconnect_exhausted and partial events when reconnects run out', async () => {
+    const engine = new DockerodeEngine(baseOpts);
+    const firstEvent = { Type: 'container', Action: 'start', Attributes: { id: 'a' }, time: 1 };
+    const streams: Array<() => NodeJS.ReadableStream> = [
+      () =>
+        makeMockStream([{ type: 'data', payload: makeEventFrame(firstEvent) }, { type: 'close' }]),
+      () => makeMockStream([{ type: 'close' }]),
+      () => makeMockStream([{ type: 'close' }]),
+      () => makeMockStream([{ type: 'close' }]),
+    ];
+    const calls: unknown[] = [];
+    let call = 0;
+    (
+      engine as unknown as {
+        docker: { getEvents: (options: unknown) => Promise<NodeJS.ReadableStream> };
+      }
+    ).docker = {
+      getEvents: async (options) => {
+        calls.push(options);
+        const stream = streams[Math.min(call, streams.length - 1)]();
+        call += 1;
+        return stream;
+      },
+    };
+
+    const collection = await engine.recentEvents({
+      limit: 10,
+      maxReconnectAttempts: 3,
+      baseReconnectDelayMs: 1,
+      maxReconnectDelayMs: 5,
+    });
+
+    expect(collection.events).toHaveLength(1);
+    expect(collection.complete).toBe(false);
+    expect(collection.reason).toBe('reconnect_exhausted');
+    expect(collection.reconnect_attempts).toBe(3);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('backs off exponentially between reconnect attempts', async () => {
+    vi.useFakeTimers();
+    const engine = new DockerodeEngine(baseOpts);
+    const starts: number[] = [];
+    const streams: Array<() => NodeJS.ReadableStream> = [
+      () => makeMockStream([{ type: 'close' }]),
+      () => makeMockStream([{ type: 'close' }]),
+      () => makeMockStream([{ type: 'end' }]),
+    ];
+    let call = 0;
+    (
+      engine as unknown as {
+        docker: { getEvents: (options: unknown) => Promise<NodeJS.ReadableStream> };
+      }
+    ).docker = {
+      getEvents: async () => {
+        starts.push(Date.now());
+        const stream = streams[Math.min(call, streams.length - 1)]();
+        call += 1;
+        return stream;
+      },
+    };
+
+    const pending = engine.recentEvents({
+      limit: 10,
+      baseReconnectDelayMs: 500,
+      maxReconnectDelayMs: 1000,
+      maxReconnectAttempts: 3,
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(starts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(starts).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(starts).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(starts).toHaveLength(3);
+
+    await vi.advanceTimersByTimeAsync(50);
+    const collection = await pending;
+    expect(collection.reason).toBe('complete');
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(500);
+    expect(starts[1] - starts[0]).toBeLessThan(600);
+    expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(1000);
+    expect(starts[2] - starts[1]).toBeLessThan(1100);
+    vi.useRealTimers();
+  });
+
+  it('retries when opening the event stream fails', async () => {
+    const engine = new DockerodeEngine(baseOpts);
+    let call = 0;
+    const second = makeMockStream([
+      {
+        type: 'data',
+        payload: makeEventFrame({ Type: 'container', Action: 'start', Attributes: {}, time: 1 }),
+      },
+      { type: 'end' },
+    ]);
+    (
+      engine as unknown as {
+        docker: { getEvents: (options: unknown) => Promise<NodeJS.ReadableStream> };
+      }
+    ).docker = {
+      getEvents: async () => {
+        call += 1;
+        if (call === 1) throw new Error('connect ECONNREFUSED');
+        return second;
+      },
+    };
+
+    const collection = await engine.recentEvents({
+      limit: 10,
+      baseReconnectDelayMs: 1,
+      maxReconnectDelayMs: 5,
+    });
+
+    expect(collection.events).toHaveLength(1);
+    expect(collection.complete).toBe(true);
+    expect(collection.reconnect_attempts).toBe(1);
+    expect(call).toBe(2);
   });
 });

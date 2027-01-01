@@ -8,6 +8,8 @@
 - Makes log/event stream idle timeouts configurable (`DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`, `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS`) and uses them as engine defaults.
 - Resolves existing bind-source symlinks before sensitive-path checks and retries VACUUM during storage-limit enforcement.
 - Raises the event frame limit above the journal's 64 KiB attribute limit so journal-acceptable events are not dropped by framing.
+- Adds opt-in strict storage limits (`DOCKCHRONICLE_STRICT_STORAGE_LIMIT=1`): prunes oldest snapshots/events in-write and refuses/rolls back writes when the retained rows cannot fit the database limit, preserving the newest row per table; non-strict mode reports `storage_limit_enforced=false` with a reason.
+- Reconnects Docker event streams after unexpected close/error/open failures with capped exponential backoff (default 5 attempts, 250 ms base, 5 s max), replaying a one-second overlap and deduplicating it; exhaustion resolves incomplete with reason `reconnect_exhausted` and `reconnect_attempts`. `reconnect: false` preserves the previous reject-on-error/incomplete-on-close behavior.
 
 ## 0.1.3 - v0.1.3
 

@@ -934,195 +934,289 @@ export class DockerodeEngine implements DockerEngine {
 
   async recentEvents(opts?: RecentEventsOptions): Promise<DockerEventCollection> {
     if (this.closed) throw new DockerEngineError('Docker engine is closed', 'CLOSED');
-    const stream = await this.docker.getEvents({
-      since: toDockerEventTimestamp(opts?.since),
-      until: toDockerEventTimestamp(opts?.until),
-    });
 
-    return new Promise((resolve, reject) => {
-      const collected: DockerEvent[] = [];
-      const limit = Math.max(1, opts?.limit ?? 200);
-      // Must exceed the journal's 64 KiB attribute limit plus JSON/id/time
-      // overhead, so events storage can accept are not dropped by framing.
-      const maxFrameBytes = 128 * 1024;
-      let accumulatedBytes = 0;
-      let droppedFrames = 0;
-      let droppedEvents = 0;
-      let frameBuffer = Buffer.alloc(0);
-      let oversized = false;
-      let settled = false;
-      let ended = false;
-      let timer: NodeJS.Timeout | undefined;
+    const limit = Math.max(1, opts?.limit ?? 200);
+    // Must exceed the journal's 64 KiB attribute limit plus JSON/id/time
+    // overhead, so events storage can accept are not dropped by framing.
+    const maxFrameBytes = 128 * 1024;
+    const idleTimeoutMs = Math.max(1, opts?.timeoutMs ?? this.eventStreamTimeoutMs);
+    const reconnect = opts?.reconnect ?? true;
+    const maxReconnectAttempts = Math.max(0, opts?.maxReconnectAttempts ?? 5);
+    const baseReconnectDelayMs = Math.max(0, opts?.baseReconnectDelayMs ?? 250);
+    const maxReconnectDelayMs = Math.max(baseReconnectDelayMs, opts?.maxReconnectDelayMs ?? 5000);
 
-      const finish = (
-        reason: DockerEventCollection['reason'] = 'complete',
-        complete = reason === 'complete'
-      ) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        timer = undefined;
-        // process leftover frameBuffer
-        const leftover = frameBuffer;
-        frameBuffer = Buffer.alloc(0);
-        const text = leftover.toString('utf-8').trim();
-        if (text) {
-          if (leftover.length > maxFrameBytes || oversized) {
-            droppedFrames += 1;
-            droppedEvents += 1;
-          } else {
-            try {
-              const parsed = JSON.parse(text);
-              if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
-                throw new Error('not object');
-              const obj = parsed as Record<string, unknown>;
-              if (typeof obj.Type !== 'string' || typeof obj.Action !== 'string')
-                throw new Error('missing');
-              if (collected.length < limit) collected.push(normalizeDockerEvent(obj));
-            } catch {
+    const collected: DockerEvent[] = [];
+    const seen = new Set<string>();
+    let droppedFrames = 0;
+    let droppedEvents = 0;
+    let accumulatedBytes = 0;
+    let reconnectAttempts = 0;
+    let lastEventNano: number | undefined;
+    let lastEventTimeMs: number | undefined;
+
+    const dedupeKey = (event: DockerEvent): string =>
+      JSON.stringify([
+        event.time_nano ?? event.time ?? null,
+        event.type,
+        event.action,
+        event.actor?.id ?? null,
+        event.attributes,
+        event.actor?.attributes ?? null,
+      ]);
+
+    const ingest = (parsed: Record<string, unknown>): 'accepted' | 'duplicate' | 'limit' => {
+      if (collected.length >= limit) return 'limit';
+      const event = normalizeDockerEvent(parsed);
+      const key = dedupeKey(event);
+      if (seen.has(key)) return 'duplicate';
+      seen.add(key);
+      collected.push(event);
+      if (event.time_nano !== undefined) lastEventNano = event.time_nano;
+      else if (event.time) {
+        const timestamp = Date.parse(event.time);
+        if (Number.isFinite(timestamp)) lastEventTimeMs = timestamp;
+      }
+      return 'accepted';
+    };
+
+    type AttemptOutcome = 'complete' | 'limit' | 'timeout' | 'close' | 'error';
+
+    const collectAttempt = async (
+      since: string | undefined,
+      until: string | undefined
+    ): Promise<{ outcome: AttemptOutcome; error?: Error }> => {
+      let stream: NodeJS.ReadableStream;
+      try {
+        stream = await this.docker.getEvents({
+          since: toDockerEventTimestamp(since),
+          until: toDockerEventTimestamp(until),
+        });
+      } catch (error) {
+        return { outcome: 'error', error: error as Error };
+      }
+
+      return new Promise((resolve) => {
+        let frameBuffer = Buffer.alloc(0);
+        let oversized = false;
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+
+        const finish = (outcome: AttemptOutcome) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          timer = undefined;
+          // process leftover frameBuffer
+          const leftover = frameBuffer;
+          frameBuffer = Buffer.alloc(0);
+          const text = leftover.toString('utf-8').trim();
+          if (text) {
+            if (oversized) {
               droppedFrames += 1;
               droppedEvents += 1;
+            } else {
+              try {
+                const parsed = JSON.parse(text);
+                if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
+                  throw new Error('not object');
+                const obj = parsed as Record<string, unknown>;
+                if (typeof obj.Type !== 'string' || typeof obj.Action !== 'string')
+                  throw new Error('missing');
+                if (ingest(obj) === 'limit') outcome = 'limit';
+              } catch {
+                droppedFrames += 1;
+                droppedEvents += 1;
+              }
             }
           }
-        }
-        try {
-          (stream as unknown as { destroy?(): void }).destroy?.();
-        } catch {}
-        // remove listeners
-        stream.removeAllListeners();
-        resolve({
-          events: collected.slice(0, limit),
-          complete,
-          dropped_frames: droppedFrames,
-          dropped_events: droppedEvents,
-          reason,
-          max_events: limit,
-          accumulated_bytes: accumulatedBytes,
-        });
-      };
-
-      const resetTimer = () => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
           try {
             (stream as unknown as { destroy?(): void }).destroy?.();
           } catch {}
-          finish('timeout', false);
-        }, opts?.timeoutMs ?? this.eventStreamTimeoutMs);
-      };
-      resetTimer();
+          stream.removeAllListeners();
+          resolve({ outcome });
+        };
 
-      const handleFrame = (value: Buffer) => {
-        if (settled) return;
-        const t = value.toString('utf-8').trim();
-        if (!t) return;
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(t);
-        } catch {
-          droppedFrames += 1;
-          droppedEvents += 1;
-          return;
-        }
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          droppedFrames += 1;
-          droppedEvents += 1;
-          return;
-        }
-        const obj = parsed as Record<string, unknown>;
-        if (typeof obj.Type !== 'string' || typeof obj.Action !== 'string') {
-          droppedFrames += 1;
-          droppedEvents += 1;
-          return;
-        }
-        if (collected.length >= limit) return;
-        collected.push(normalizeDockerEvent(obj));
-        if (collected.length >= limit) {
+        const resetTimer = () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            try {
+              (stream as unknown as { destroy?(): void }).destroy?.();
+            } catch {}
+            finish('timeout');
+          }, idleTimeoutMs);
+        };
+        resetTimer();
+
+        const handleFrame = (value: Buffer) => {
+          if (settled) return;
+          const t = value.toString('utf-8').trim();
+          if (!t) return;
+          let parsed: unknown;
           try {
-            (stream as unknown as { destroy?(): void }).destroy?.();
-          } catch {}
-          finish('limit', false);
-        }
-      };
-
-      const feedBuffer = (chunk: Buffer): void => {
-        if (settled) return;
-        let data = chunk;
-        if (oversized) {
-          // The oversized frame was already counted when it was detected;
-          // discard bytes through its terminating newline.
-          const newline = data.indexOf(0x0a);
-          if (newline === -1) return;
-          oversized = false;
-          data = data.subarray(newline + 1);
-        }
-        if (frameBuffer.length > 0) {
-          data = Buffer.concat([frameBuffer, data]);
-          frameBuffer = Buffer.alloc(0);
-        }
-        let start = 0;
-        let index = data.indexOf(0x0a, start);
-        while (index !== -1) {
-          let line = data.subarray(start, index);
-          if (line.length > 0 && line[line.length - 1] === 0x0d)
-            line = line.subarray(0, line.length - 1);
-          if (line.length > maxFrameBytes) {
+            parsed = JSON.parse(t);
+          } catch {
             droppedFrames += 1;
             droppedEvents += 1;
-          } else {
-            handleFrame(line);
+            return;
           }
+          if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+            droppedFrames += 1;
+            droppedEvents += 1;
+            return;
+          }
+          const obj = parsed as Record<string, unknown>;
+          if (typeof obj.Type !== 'string' || typeof obj.Action !== 'string') {
+            droppedFrames += 1;
+            droppedEvents += 1;
+            return;
+          }
+          if (ingest(obj) === 'limit') {
+            try {
+              (stream as unknown as { destroy?(): void }).destroy?.();
+            } catch {}
+            finish('limit');
+          }
+        };
+
+        const feedBuffer = (chunk: Buffer): void => {
           if (settled) return;
-          start = index + 1;
-          index = data.indexOf(0x0a, start);
-        }
-        const rest = data.subarray(start);
-        if (rest.length > maxFrameBytes) {
-          // Drop the incomplete frame immediately so a huge unterminated
-          // line cannot grow memory without bound; it is counted once when
-          // the frame is abandoned.
-          droppedFrames += 1;
-          droppedEvents += 1;
-          frameBuffer = Buffer.alloc(0);
-          oversized = true;
-        } else {
-          oversized = false;
-          frameBuffer = rest;
-        }
-      };
+          let data = chunk;
+          if (oversized) {
+            // The oversized frame was already counted when it was detected;
+            // discard bytes through its terminating newline.
+            const newline = data.indexOf(0x0a);
+            if (newline === -1) return;
+            oversized = false;
+            data = data.subarray(newline + 1);
+          }
+          if (frameBuffer.length > 0) {
+            data = Buffer.concat([frameBuffer, data]);
+            frameBuffer = Buffer.alloc(0);
+          }
+          let start = 0;
+          let index = data.indexOf(0x0a, start);
+          while (index !== -1) {
+            let line = data.subarray(start, index);
+            if (line.length > 0 && line[line.length - 1] === 0x0d)
+              line = line.subarray(0, line.length - 1);
+            if (line.length > maxFrameBytes) {
+              droppedFrames += 1;
+              droppedEvents += 1;
+            } else {
+              handleFrame(line);
+            }
+            if (settled) return;
+            start = index + 1;
+            index = data.indexOf(0x0a, start);
+          }
+          const rest = data.subarray(start);
+          if (rest.length > maxFrameBytes) {
+            // Drop the incomplete frame immediately so a huge unterminated
+            // line cannot grow memory without bound; it is counted once when
+            // the frame is abandoned.
+            droppedFrames += 1;
+            droppedEvents += 1;
+            frameBuffer = Buffer.alloc(0);
+            oversized = true;
+          } else {
+            oversized = false;
+            frameBuffer = rest;
+          }
+        };
 
-      stream.on('data', (chunk: Buffer | string) => {
-        if (settled) return;
-        resetTimer();
-        if (Buffer.isBuffer(chunk)) accumulatedBytes += chunk.length;
-        else accumulatedBytes += Buffer.byteLength(chunk, 'utf-8');
-        feedBuffer(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8'));
-      });
+        stream.on('data', (chunk: Buffer | string) => {
+          if (settled) return;
+          resetTimer();
+          if (Buffer.isBuffer(chunk)) accumulatedBytes += chunk.length;
+          else accumulatedBytes += Buffer.byteLength(chunk, 'utf-8');
+          feedBuffer(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf-8'));
+        });
 
-      stream.on('end', () => {
-        ended = true;
-        finish('complete', true);
+        stream.on('end', () => finish('complete'));
+        stream.on('error', () => finish('error'));
+        stream.on('close', () => finish('close'));
       });
-      stream.on('error', (_err) => {
-        if (settled) return;
-        settled = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-        try {
-          (stream as unknown as { destroy?(): void }).destroy?.();
-        } catch {}
-        stream.removeAllListeners();
-        reject(
+    };
+
+    const toEpochMs = (value: string | undefined): number | undefined => {
+      if (!value) return undefined;
+      if (/^\d+$/.test(value)) return Number(value) * 1000;
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
+
+    let attemptSince: string | undefined = opts?.since;
+    let attemptUntil: string | undefined = opts?.until;
+    let reconnectsUsed = 0;
+
+    while (true) {
+      const attempt = await collectAttempt(attemptSince, attemptUntil);
+      if (
+        attempt.outcome === 'complete' ||
+        attempt.outcome === 'limit' ||
+        attempt.outcome === 'timeout'
+      ) {
+        return {
+          events: collected.slice(0, limit),
+          complete: attempt.outcome === 'complete',
+          dropped_frames: droppedFrames,
+          dropped_events: droppedEvents,
+          reason:
+            attempt.outcome === 'complete'
+              ? 'complete'
+              : attempt.outcome === 'limit'
+                ? 'limit'
+                : 'timeout',
+          max_events: limit,
+          accumulated_bytes: accumulatedBytes,
+          ...(reconnectAttempts > 0 ? { reconnect_attempts: reconnectAttempts } : {}),
+        };
+      }
+
+      if (attempt.outcome === 'close' && !reconnect) {
+        return {
+          events: collected.slice(0, limit),
+          complete: false,
+          dropped_frames: droppedFrames,
+          dropped_events: droppedEvents,
+          reason: 'close',
+          max_events: limit,
+          accumulated_bytes: accumulatedBytes,
+          ...(reconnectAttempts > 0 ? { reconnect_attempts: reconnectAttempts } : {}),
+        };
+      }
+      if (attempt.outcome === 'error' && !reconnect) {
+        throw (
+          attempt.error ??
           new DockerEngineError('Docker event stream interrupted', 'EVENT_STREAM_INTERRUPTED')
         );
-      });
-      stream.on('close', () => {
-        if (settled) return;
-        if (!ended) finish('close', false);
-      });
-    });
+      }
+      if (reconnectsUsed >= maxReconnectAttempts) {
+        return {
+          events: collected.slice(0, limit),
+          complete: false,
+          dropped_frames: droppedFrames,
+          dropped_events: droppedEvents,
+          reason: 'reconnect_exhausted',
+          max_events: limit,
+          accumulated_bytes: accumulatedBytes,
+          reconnect_attempts: reconnectAttempts,
+        };
+      }
+
+      reconnectsUsed += 1;
+      reconnectAttempts += 1;
+      const delay = Math.min(maxReconnectDelayMs, baseReconnectDelayMs * 2 ** (reconnectsUsed - 1));
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+
+      const lastEventMs =
+        lastEventNano !== undefined
+          ? Math.floor(lastEventNano / 1_000_000)
+          : (lastEventTimeMs ?? toEpochMs(opts?.since));
+      attemptSince =
+        lastEventMs === undefined ? undefined : new Date(lastEventMs - 1000).toISOString();
+      attemptUntil = opts?.until;
+    }
   }
 
   async sampleResources(id: string): Promise<ResourceSample> {

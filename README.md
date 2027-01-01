@@ -260,25 +260,30 @@ All Docker resource operations are read-only. `delete_recorded_data` (and CLI `d
 
 Default endpoint: `/var/run/docker.sock`
 
-| Variable                                | Default                   | Purpose                                                                |
-| --------------------------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| `DOCKER_HOST`                           | local Unix socket         | Local Unix socket, named pipe, or explicit TLS endpoint                |
-| `DOCKER_SOCKET`                         | `/var/run/docker.sock`    | Explicit Unix socket path                                              |
-| `DOCKER_NAMED_PIPE`                     | unset                     | Windows Docker named pipe                                              |
-| `DOCKER_CERT_PATH`                      | unset                     | Directory containing `ca.pem`, `cert.pem`, and `key.pem`               |
-| `DOCKER_TLS_VERIFY=1`                   | unset                     | Enables Docker TLS file settings                                       |
-| `DOCKCHRONICLE_SECURITY_PROFILE`        | `local-direct`            | `local-direct` or `hardened`                                           |
-| `DOCKCHRONICLE_FILTERED_DOCKER_SOCKET`  | unset                     | Required in hardened mode; points to a read-only filtered Docker proxy |
-| `DOCKCHRONICLE_REQUEST_TIMEOUT_MS`      | `10000`                   | Positive Docker request timeout                                        |
-| `DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`   | `5000`                    | Idle timeout for container log streams (reset on data)                 |
-| `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS` | `5000`                    | Idle timeout for Docker event streams (reset on data)                  |
-| `DOCKCHRONICLE_MAX_LOG_LINES`           | `200`                     | Maximum returned log lines                                             |
-| `DOCKCHRONICLE_MAX_LOG_BYTES`           | `65536`                   | Maximum returned log bytes                                             |
-| `DOCKCHRONICLE_MAX_EVENT_LINES`         | `200`                     | Maximum returned events                                                |
-| `DOCKCHRONICLE_RECORD_EVENTS`           | `0`                       | Set to `1` to enable opt-in local SQLite recording                     |
-| `DOCKCHRONICLE_DB_PATH`                 | user local data directory | SQLite database path                                                   |
-| `DOCKCHRONICLE_RETENTION_DAYS`          | `30`                      | Maximum snapshot/event retention                                       |
-| `DOCKCHRONICLE_MAX_DB_BYTES`            | `268435456`               | Maximum SQLite database size                                           |
+| Variable                                | Default                   | Purpose                                                                                |
+| --------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------- |
+| `DOCKER_HOST`                           | local Unix socket         | Local Unix socket, named pipe, or explicit TLS endpoint                                |
+| `DOCKER_SOCKET`                         | `/var/run/docker.sock`    | Explicit Unix socket path                                                              |
+| `DOCKER_NAMED_PIPE`                     | unset                     | Windows Docker named pipe                                                              |
+| `DOCKER_CERT_PATH`                      | unset                     | Directory containing `ca.pem`, `cert.pem`, and `key.pem`                               |
+| `DOCKER_TLS_VERIFY=1`                   | unset                     | Enables Docker TLS file settings                                                       |
+| `DOCKCHRONICLE_SECURITY_PROFILE`        | `local-direct`            | `local-direct` or `hardened`                                                           |
+| `DOCKCHRONICLE_FILTERED_DOCKER_SOCKET`  | unset                     | Required in hardened mode; points to a read-only filtered Docker proxy                 |
+| `DOCKCHRONICLE_REQUEST_TIMEOUT_MS`      | `10000`                   | Positive Docker request timeout                                                        |
+| `DOCKCHRONICLE_LOG_STREAM_TIMEOUT_MS`   | `5000`                    | Idle timeout for container log streams (reset on data)                                 |
+| `DOCKCHRONICLE_EVENT_STREAM_TIMEOUT_MS` | `5000`                    | Idle timeout for Docker event streams (reset on data)                                  |
+| `DOCKCHRONICLE_MAX_LOG_LINES`           | `200`                     | Maximum returned log lines                                                             |
+| `DOCKCHRONICLE_MAX_LOG_BYTES`           | `65536`                   | Maximum returned log bytes                                                             |
+| `DOCKCHRONICLE_MAX_EVENT_LINES`         | `200`                     | Maximum returned events                                                                |
+| `DOCKCHRONICLE_RECORD_EVENTS`           | `0`                       | Set to `1` to enable opt-in local SQLite recording                                     |
+| `DOCKCHRONICLE_DB_PATH`                 | user local data directory | SQLite database path                                                                   |
+| `DOCKCHRONICLE_RETENTION_DAYS`          | `30`                      | Maximum snapshot/event retention                                                       |
+| `DOCKCHRONICLE_MAX_DB_BYTES`            | `268435456`               | Maximum SQLite database size                                                           |
+| `DOCKCHRONICLE_STRICT_STORAGE_LIMIT`    | `false`                   | Opt-in: refuse writes instead of exceeding the limit when compaction cannot enforce it |
+
+Event streams reconnect automatically after an unexpected close/error by default (up to 5 attempts, capped exponential backoff starting at 250 ms). Reconnects replay a one-second overlap and deduplicate it; when reconnects are exhausted the collection resolves as incomplete with reason `reconnect_exhausted` and a `reconnect_attempts` count. The engine/API option `reconnect: false` preserves the previous reject-on-error behavior.
+
+With strict storage enabled, the journal prunes the oldest snapshots/events inside the write transaction and refuses (and rolls back) a write when the retained rows cannot fit `DOCKCHRONICLE_MAX_DB_BYTES`. Non-strict mode keeps the newest rows per table and reports `storage_limit_enforced: false` with a reason when the limit cannot be enforced.
 
 Unauthenticated remote TCP access is rejected.
 

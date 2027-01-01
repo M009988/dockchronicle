@@ -50,6 +50,8 @@ export interface StorageConfig {
   dbPath: string;
   retentionDays: number;
   maxDbBytes: number;
+  /** Refuse writes instead of exceeding maxDbBytes when the limit cannot be enforced. */
+  strictStorageLimit?: boolean;
 }
 
 export interface DockChronicleConfig {
@@ -72,6 +74,7 @@ export const defaultConfig: DockChronicleConfig = {
     dbPath: join(homedir(), '.local', 'share', 'dockchronicle', 'dockchronicle.db'),
     retentionDays: 30,
     maxDbBytes: 256 * 1024 * 1024,
+    strictStorageLimit: false,
   },
 };
 
@@ -218,6 +221,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DockChronicleC
         defaultConfig.storage.maxDbBytes,
         'DOCKCHRONICLE_MAX_DB_BYTES'
       ),
+      strictStorageLimit:
+        env.DOCKCHRONICLE_STRICT_STORAGE_LIMIT === '1' ||
+        env.DOCKCHRONICLE_STRICT_STORAGE_LIMIT === 'true',
     },
   };
 }

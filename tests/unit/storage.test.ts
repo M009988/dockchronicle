@@ -8,6 +8,7 @@ import {
   DockChronicleJournal,
   SnapshotIntegrityError,
   SnapshotTooLargeError,
+  StorageLimitError,
 } from '../../src/storage/journal.js';
 
 const TWO_MIB = 2 * 1024 * 1024;
@@ -801,6 +802,130 @@ describe('opt-in SQLite journal', () => {
         expect(events[0].attributes.index).toBe('2');
         expect(status.storage_limit_reason).toContain(String(status.total_bytes));
         expect(status.storage_limit_reason).toContain(String(status.max_db_bytes));
+      } finally {
+        journal.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('strict mode prunes older snapshots and retains the newest when feasible', async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
+      const journal = new DockChronicleJournal({
+        recordEvents: true,
+        dbPath: join(directory, 'events.db'),
+        retentionDays: 30,
+        maxDbBytes: 500 * 1024,
+        strictStorageLimit: true,
+      });
+      try {
+        for (let i = 0; i < 30; i++) {
+          journal.captureSnapshot({ index: i, data: 'x'.repeat(40 * 1024) });
+          await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+        const status = journal.status();
+        expect(status.storage_limit_enforced).toBe(true);
+        expect(status.total_bytes).toBeLessThanOrEqual(status.max_db_bytes + 8192);
+        const snapshots = journal.listSnapshots(500);
+        expect(snapshots.length).toBeLessThan(30);
+        expect(snapshots.some((s) => (s.payload as { index: number }).index === 29)).toBe(true);
+        expect(snapshots.some((s) => (s.payload as { index: number }).index === 0)).toBe(false);
+      } finally {
+        journal.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('strict mode refuses writes and rolls them back when the limit cannot be enforced', () => {
+      const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
+      const journal = new DockChronicleJournal({
+        recordEvents: true,
+        dbPath: join(directory, 'events.db'),
+        retentionDays: 30,
+        maxDbBytes: 1024,
+        strictStorageLimit: true,
+      });
+      try {
+        expect(() => journal.captureSnapshot({ data: 'x'.repeat(100) })).toThrow(StorageLimitError);
+        expect(journal.status().snapshot_count).toBe(0);
+        expect(() =>
+          journal.recordEvents({
+            events: [
+              {
+                type: 'container',
+                action: 'start',
+                actor: { id: 'container-123' },
+                attributes: { index: '1' },
+              },
+            ],
+            complete: true,
+            dropped_frames: 0,
+            dropped_events: 0,
+            reason: 'complete',
+            max_events: 200,
+            accumulated_bytes: 10,
+          })
+        ).toThrow(StorageLimitError);
+        expect(journal.status().event_count).toBe(0);
+      } finally {
+        journal.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('strict mode refuses a snapshot larger than the limit while an empty database would fit', () => {
+      const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
+      const journal = new DockChronicleJournal({
+        recordEvents: true,
+        dbPath: join(directory, 'events.db'),
+        retentionDays: 30,
+        maxDbBytes: 100 * 1024,
+        strictStorageLimit: true,
+      });
+      try {
+        expect(() => journal.captureSnapshot({ data: 'x'.repeat(200 * 1024) })).toThrow(
+          StorageLimitError
+        );
+        expect(journal.status().snapshot_count).toBe(0);
+      } finally {
+        journal.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('strict mode prunes older events and retains the newest event', () => {
+      const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
+      const journal = new DockChronicleJournal({
+        recordEvents: true,
+        dbPath: join(directory, 'events.db'),
+        retentionDays: 30,
+        maxDbBytes: 300 * 1024,
+        strictStorageLimit: true,
+      });
+      try {
+        for (let i = 0; i < 40; i++) {
+          journal.recordEvents({
+            events: [
+              {
+                type: 'container',
+                action: 'die',
+                actor: { id: `container-${i}` },
+                attributes: { index: String(i), data: 'x'.repeat(8 * 1024) },
+              },
+            ],
+            complete: true,
+            dropped_frames: 0,
+            dropped_events: 0,
+            reason: 'complete',
+            max_events: 200,
+            accumulated_bytes: 100,
+          });
+        }
+        const status = journal.status();
+        expect(status.storage_limit_enforced).toBe(true);
+        expect(status.total_bytes).toBeLessThanOrEqual(status.max_db_bytes + 8192);
+        const indexes = journal.getEvents(undefined, 500).map((event) => event.attributes.index);
+        expect(indexes).toContain('39');
+        expect(indexes).not.toContain('0');
       } finally {
         journal.close();
         rmSync(directory, { recursive: true, force: true });

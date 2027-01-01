@@ -233,9 +233,20 @@ export const DockerEventCollectionSchema = z.object({
   complete: z.boolean(),
   dropped_frames: z.number(),
   dropped_events: z.number(),
-  reason: z.enum(['complete', 'limit', 'timeout', 'interrupted', 'malformed', 'close']).optional(),
+  reason: z
+    .enum([
+      'complete',
+      'limit',
+      'timeout',
+      'interrupted',
+      'malformed',
+      'close',
+      'reconnect_exhausted',
+    ])
+    .optional(),
   max_events: z.number(),
   accumulated_bytes: z.number(),
+  reconnect_attempts: z.number().optional(),
 });
 export type DockerEventCollection = z.infer<typeof DockerEventCollectionSchema>;
 
@@ -290,6 +301,14 @@ export interface RecentEventsOptions {
   limit?: number;
   /** Idle timeout for the event stream (default 5000). */
   timeoutMs?: number;
+  /** Reconnect after an unexpected stream close/error (default true). */
+  reconnect?: boolean;
+  /** Maximum reconnects after the initial connection (default 5). */
+  maxReconnectAttempts?: number;
+  /** Base backoff in milliseconds (default 250). */
+  baseReconnectDelayMs?: number;
+  /** Maximum backoff in milliseconds (default 5000). */
+  maxReconnectDelayMs?: number;
 }
 
 // ---------------------------------------------------------------------------

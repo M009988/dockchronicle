@@ -82,6 +82,13 @@ export class SnapshotIntegrityError extends Error {
   }
 }
 
+export class StorageLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageLimitError';
+  }
+}
+
 function redactAttributes(attributes: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(attributes)) {
@@ -138,55 +145,55 @@ export class DockChronicleJournal {
   }
 
   recordEvents(collection: DockerEventCollection, containerId?: string): number {
-    if (!collection.complete) {
-      this.recordGap(
-        collection.reason ?? 'interrupted',
-        `${collection.dropped_frames} malformed/dropped frames; ${collection.dropped_events} dropped events`
-      );
-    }
-
-    const insert = this.db.prepare(`
-      INSERT OR IGNORE INTO events(
-        id,event_type,action,container_id,event_time,time_nano,attributes_json,recorded_at
-      ) VALUES(?,?,?,?,?,?,?,?)
-    `);
     let recorded = 0;
-    for (const event of collection.events) {
-      const actorId = event.actor?.id ?? containerId;
-      const attributes = redactAttributes(event.attributes);
-      const actorAttributes = event.actor?.attributes
-        ? redactAttributes(event.actor.attributes)
-        : undefined;
-      const normalizedAttributes = {
-        ...attributes,
-        ...(actorAttributes ? { 'actor.attributes': JSON.stringify(actorAttributes) } : {}),
-      };
-      const attributesJson = JSON.stringify(normalizedAttributes);
-      if (Buffer.byteLength(attributesJson, 'utf8') > MAX_EVENT_ATTRIBUTES_BYTES) {
-        // Record a gap instead of dropping the event silently: the event is
-        // unrepresentable in the schema, but the collection did not complete
-        // cleanly and the gap must be visible in status().
+    this.writeWithEnforcement(() => {
+      if (!collection.complete) {
         this.recordGap(
-          'event_attributes_too_large',
-          `event=${event.id ?? 'unknown'} type=${event.type.slice(0, 64)} action=${event.action.slice(0, 64)} ` +
-            `attributes_bytes=${Buffer.byteLength(attributesJson, 'utf8')} exceeds ${MAX_EVENT_ATTRIBUTES_BYTES}`
+          collection.reason ?? 'interrupted',
+          `${collection.dropped_frames} malformed/dropped frames; ${collection.dropped_events} dropped events`
         );
-        continue;
       }
-      const result = insert.run(
-        crypto.randomUUID(),
-        event.type.slice(0, 64),
-        event.action.slice(0, 64),
-        actorId?.slice(0, 128) ?? null,
-        event.time ?? null,
-        event.time_nano ?? null,
-        attributesJson,
-        new Date().toISOString()
-      );
-      if (result.changes === 1) recorded++;
-    }
-    this.prune();
-    this.enforceDatabaseLimit();
+
+      const insert = this.db.prepare(`
+          INSERT OR IGNORE INTO events(
+            id,event_type,action,container_id,event_time,time_nano,attributes_json,recorded_at
+          ) VALUES(?,?,?,?,?,?,?,?)
+        `);
+      for (const event of collection.events) {
+        const actorId = event.actor?.id ?? containerId;
+        const attributes = redactAttributes(event.attributes);
+        const actorAttributes = event.actor?.attributes
+          ? redactAttributes(event.actor.attributes)
+          : undefined;
+        const normalizedAttributes = {
+          ...attributes,
+          ...(actorAttributes ? { 'actor.attributes': JSON.stringify(actorAttributes) } : {}),
+        };
+        const attributesJson = JSON.stringify(normalizedAttributes);
+        if (Buffer.byteLength(attributesJson, 'utf8') > MAX_EVENT_ATTRIBUTES_BYTES) {
+          // Record a gap instead of dropping the event silently: the event is
+          // unrepresentable in the schema, but the collection did not complete
+          // cleanly and the gap must be visible in status().
+          this.recordGap(
+            'event_attributes_too_large',
+            `event=${event.id ?? 'unknown'} type=${event.type.slice(0, 64)} action=${event.action.slice(0, 64)} ` +
+              `attributes_bytes=${Buffer.byteLength(attributesJson, 'utf8')} exceeds ${MAX_EVENT_ATTRIBUTES_BYTES}`
+          );
+          continue;
+        }
+        const result = insert.run(
+          crypto.randomUUID(),
+          event.type.slice(0, 64),
+          event.action.slice(0, 64),
+          actorId?.slice(0, 128) ?? null,
+          event.time ?? null,
+          event.time_nano ?? null,
+          attributesJson,
+          new Date().toISOString()
+        );
+        if (result.changes === 1) recorded++;
+      }
+    }, this.config.strictStorageLimit === true);
     return recorded;
   }
 
@@ -227,19 +234,19 @@ export class DockChronicleJournal {
       captured_at: new Date().toISOString(),
       payload,
     };
-    this.db
-      .prepare(
-        `
-      INSERT INTO snapshots(snapshot_id,captured_at,payload_json)
-      VALUES(?,?,?)
-    `
-      )
-      .run(snapshot.snapshot_id, snapshot.captured_at, payloadJson);
+    this.writeWithEnforcement(() => {
+      this.db
+        .prepare(
+          `
+          INSERT INTO snapshots(snapshot_id,captured_at,payload_json)
+          VALUES(?,?,?)
+          `
+        )
+        .run(snapshot.snapshot_id, snapshot.captured_at, payloadJson);
+    }, this.config.strictStorageLimit === true);
     // Never trust the write: read the row back and require that it parses and
     // re-serializes to exactly the bytes that were serialized.
     this.verifySnapshot(snapshot.snapshot_id, payloadJson);
-    this.prune();
-    this.enforceDatabaseLimit();
     return snapshot;
   }
 
@@ -461,8 +468,10 @@ export class DockChronicleJournal {
     this.db.prepare('DELETE FROM snapshots WHERE captured_at < ?').run(cutoff);
   }
 
-  private enforceDatabaseLimit(): void {
-    let checkpointResult = this.checkpointWithRetry();
+  private enforceDatabaseLimit(
+    options: { vacuum: boolean; checkpoint: boolean } = { vacuum: true, checkpoint: true }
+  ): void {
+    let checkpointResult = options.checkpoint ? this.checkpointWithRetry() : { busy: false };
     let disk = this.getDiskUsage();
     if (disk.totalBytes <= this.config.maxDbBytes) {
       this.storageLimitEnforced = true;
@@ -511,7 +520,7 @@ export class DockChronicleJournal {
       const freelist =
         (this.db.pragma('freelist_count') as Array<{ freelist_count: number }>)[0]
           ?.freelist_count ?? 0;
-      if (snapshotsDeleted + eventsDeleted > 0 || freelist > 0) {
+      if (options.vacuum && (snapshotsDeleted + eventsDeleted > 0 || freelist > 0)) {
         attemptedVacuum = true;
         vacuumed = this.vacuumSafely();
         if (vacuumed) {
@@ -541,6 +550,102 @@ export class DockChronicleJournal {
       `event(s) while retaining the most recently inserted snapshot and event.` +
       (notes.length > 0 ? ` ${notes.join(' ')}` : '') +
       ` The retained rows and SQLite's minimum database footprint exceed the limit.`;
+  }
+
+  private writeWithEnforcement(writable: () => void, strict: boolean): void {
+    if (!strict) {
+      writable();
+      this.prune();
+      this.enforceDatabaseLimit({ vacuum: true, checkpoint: true });
+      return;
+    }
+
+    // Compact first if the database is already over the limit so the
+    // post-write check below measures a compact file rather than free pages.
+    this.checkpointWithRetry();
+    if (this.getDiskUsage().totalBytes > this.config.maxDbBytes) {
+      this.vacuumSafely();
+      this.checkpointWithRetry();
+    }
+
+    const run = this.db.transaction(() => {
+      writable();
+      this.prune();
+      this.enforceStrictLimitInTransaction();
+    });
+
+    try {
+      run();
+    } catch (error) {
+      if (error instanceof StorageLimitError) {
+        // The transaction rolled back the insert and any pruning.
+        this.storageLimitEnforced = false;
+        this.storageLimitReason = error.message;
+        throw error;
+      }
+      throw error;
+    }
+
+    // Committed with the retained rows fitting after compaction. Physically
+    // compact now; report honestly if compaction itself is unavailable, but
+    // never leave the committed write unenforced silently.
+    this.checkpointWithRetry();
+    this.vacuumSafely();
+    this.checkpointWithRetry();
+    const disk = this.getDiskUsage();
+    if (disk.totalBytes <= this.config.maxDbBytes) {
+      this.storageLimitEnforced = true;
+      this.storageLimitReason = undefined;
+      return;
+    }
+    const usage = this.getCompactionUsage();
+    this.storageLimitEnforced = false;
+    this.storageLimitReason =
+      usage.totalEstimate <= this.config.maxDbBytes
+        ? 'Storage limit is satisfied by the retained rows, but VACUUM could not compact the database file; free pages remain. Run compaction/VACUUM to reclaim them.'
+        : `Storage limit cannot be enforced: measured total disk usage is ${disk.totalBytes} bytes ` +
+          `(db ${disk.dbBytes}, wal ${disk.walBytes}, shm ${disk.shmBytes}), above the ` +
+          `${this.config.maxDbBytes}-byte limit after pruning and compaction.`;
+  }
+
+  private enforceStrictLimitInTransaction(): void {
+    for (;;) {
+      const usage = this.getCompactionUsage();
+      if (usage.totalEstimate <= this.config.maxDbBytes) {
+        this.storageLimitEnforced = true;
+        this.storageLimitReason = undefined;
+        return;
+      }
+      const deletedSnapshots = this.deleteOldestSnapshots(ENFORCEMENT_BATCH_SIZE);
+      const deletedEvents = this.deleteOldestEvents(ENFORCEMENT_BATCH_SIZE);
+      if (deletedSnapshots === 0 && deletedEvents === 0) break;
+    }
+    const usage = this.getCompactionUsage();
+    const snapshotCount = this.countRows('snapshots');
+    const eventCount = this.countRows('events');
+    this.storageLimitEnforced = false;
+    this.storageLimitReason =
+      `Storage limit cannot be enforced: the retained ${snapshotCount} snapshot(s) and ${eventCount} ` +
+      `event(s), including the newest row of each table, require about ${usage.totalEstimate} bytes ` +
+      `(db pages ${usage.usedBytes}, WAL ${usage.walBytes}) above the ` +
+      `${this.config.maxDbBytes}-byte limit.`;
+    throw new StorageLimitError(this.storageLimitReason);
+  }
+
+  private getCompactionUsage(): { usedBytes: number; walBytes: number; totalEstimate: number } {
+    const pageCount = Number(
+      (this.db.pragma('page_count') as Array<{ page_count: number }>)[0]?.page_count ?? 0
+    );
+    const freelist = Number(
+      (this.db.pragma('freelist_count') as Array<{ freelist_count: number }>)[0]?.freelist_count ??
+        0
+    );
+    const pageSize = Number(
+      (this.db.pragma('page_size') as Array<{ page_size: number }>)[0]?.page_size ?? 4096
+    );
+    const usedBytes = Math.max(0, pageCount - freelist) * pageSize;
+    const walBytes = this.getDiskUsage().walBytes;
+    return { usedBytes, walBytes, totalEstimate: usedBytes + walBytes };
   }
 
   private checkpointWithRetry(): { busy: boolean } {
