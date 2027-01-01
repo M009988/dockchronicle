@@ -79,6 +79,14 @@
 
 **Rationale:** Product principle P2 (read-oriented) and security requirement that a read-only MCP tool is not a security boundary. Mutating the environment through an assistant workflow expands the blast radius of prompt injection and operator error.
 
+## D-011 — Internal vs share-safe diagnostics
+
+**Decision:** MCP/CLI outputs are share-safe by default, with an explicit `privacy=internal` / `--internal` opt-in for authorized local users. Exports always sanitize. Secret redaction is never disabled by the internal mode.
+
+**Rationale:** Internal analysis needs full container/network identifiers and host paths to assess risk; shared output needs privacy boundaries for personal paths and unnecessary infrastructure identifiers. A single unconditional redaction mode either destroys diagnostic value or leaks data by default. Pattern/structure-based redaction is explicitly limited, and bundles retain a review warning.
+
+**Rejected:** Always-redact-all (destructive over-redaction), always-raw (default disclosure), and silent per-tool behavior differences.
+
 ## Open decisions (to be resolved in later phases)
 
 - D-201 (Phase 2): exact SQLite schema and retention defaults.

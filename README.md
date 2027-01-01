@@ -239,22 +239,30 @@ After editing either configuration, restart the MCP client and run `npm run buil
 
 | Tool                             | Purpose                                                              |
 | -------------------------------- | -------------------------------------------------------------------- |
-| `get_runtime_overview`           | Sanitized Docker environment summary                                 |
-| `list_containers`                | Normalized container inventory                                       |
-| `inspect_container`              | Secret-redacted container inspection                                 |
+| `get_runtime_overview`           | Share-safe Docker environment summary                                |
+| `list_containers`                | Share-safe normalized container inventory by default                 |
+| `inspect_container`              | Share-safe inspection by default; `privacy=internal` keeps full paths/IDs |
 | `get_recent_events`              | Bounded Docker event stream                                          |
 | `get_container_logs`             | Bounded, redacted container logs                                     |
 | `sample_container_resources`     | One-shot CPU, memory, network, PID, and block-I/O sample             |
-| `map_runtime_topology`           | Observed runtime relationship graph                                  |
-| `investigate_container_incident` | Evidence-backed incident report                                      |
-| `audit_runtime_security`         | Runtime configuration security review                                |
-| `capture_environment_snapshot`   | Captures a normalized, allowlisted environment snapshot              |
-| `compare_environment_snapshots`  | Compares two stored snapshots                                        |
-| `export_diagnostic_bundle`       | Exports redacted status, events, and snapshots                       |
-| `get_recording_status`           | Reports SQLite integrity and retention status                        |
+| `map_runtime_topology`           | Share-safe relationship graph by default                             |
+| `investigate_container_incident` | Share-safe incident report by default                                |
+| `audit_runtime_security`         | Share-safe security review by default                                |
+| `capture_environment_snapshot`   | Captures a full local snapshot; returns a share-safe copy            |
+| `compare_environment_snapshots`  | Share-safe diff by default; `privacy=internal` keeps full values     |
+| `export_diagnostic_bundle`       | Sanitized status/events/snapshots with an explicit review warning    |
+| `get_recording_status`           | SQLite integrity/retention status without the absolute DB path       |
 | `delete_recorded_data`           | Deletes stored events and snapshots only after explicit confirmation |
 
 All Docker resource operations are read-only. `delete_recorded_data` (and CLI `delete-recorded --confirm`) deletes LOCAL recorded events/snapshots/gaps after explicit confirmation and is destructive.
+
+### Privacy and diagnostic sharing
+
+Outputs are share-safe by default. Secret-like labels/env keys, credential-like values, personal home directories, sensitive path components (`.ssh`, `.aws`, `.kube`, `.docker`, `.env`, key/credential files), container identifiers, and network identifiers (IPs, MACs, gateways, aliases, endpoint/network IDs) are redacted or shortened in MCP/CLI outputs. `privacy=internal` (MCP) or `--internal` (CLI) explicitly opts into full local diagnostics for an authorized local user; it does not remove secret redaction.
+
+`export_diagnostic_bundle` is always share-safe. It omits the absolute database path, sanitizes events/snapshots/topology, and includes a warning that bundles can still contain non-secret infrastructure metadata (Docker versions, network names, port mappings, image references). Stored snapshots and the local SQLite database retain full local diagnostic data; sharing is a separate, sanitized action. Redaction is pattern/structure-based and is not a guarantee of complete de-identification; review bundles before external distribution.
+
+See [Security Model](docs/SECURITY_MODEL.md) and [Threat Model](docs/THREAT_MODEL.md).
 
 ## Configuration
 
@@ -335,6 +343,7 @@ See [Architecture](docs/ARCHITECTURE.md), [Product Requirements](docs/PRODUCT_RE
 - All output has explicit bounds.
 - Diagnostic findings cite evidence and use categorical confidence.
 - Docker daemon access is disclosed, not falsely presented as a security boundary.
+- Future commits use the GitHub noreply address; historical commits contain a personal email in metadata. History has not been rewritten. See [Git Identity and History](docs/GIT_IDENTITY.md).
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 

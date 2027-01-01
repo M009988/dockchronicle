@@ -15,6 +15,18 @@ import { loadConfig, resolveDockerOptions } from './config.js';
 import { createDockerodeEngine } from './docker/index.js';
 import { makeEvidenceRecord } from './models/index.js';
 import { DockChronicleJournal } from './storage/journal.js';
+import {
+  redactContainerId,
+  redactContainerSummaryForShare,
+  redactDiagnosticBundleForShare,
+  redactEndpointForShare,
+  redactForShare,
+  redactIncidentReportForShare,
+  redactRecordingStatusForShare,
+  redactSecurityFindingsForShare,
+  redactSnapshotForShare,
+  redactTopologyForShare,
+} from './util/privacy.js';
 
 const usage = `dockchronicle - Local-first Docker runtime intelligence
 
@@ -31,7 +43,9 @@ Usage:
   dockchronicle recording
   dockchronicle delete-recorded --confirm
 
-All commands are read-only and print JSON.`;
+All commands are read-only and print JSON. Output is share-safe by default;
+pass --internal for authorized local diagnostics that retain full identifiers
+and host paths.`;
 
 function option(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
@@ -55,12 +69,14 @@ function print(value: unknown): void {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+  let args = process.argv.slice(2);
   const command = args.shift();
   if (!command || command === '--help' || command === '-h') {
     process.stdout.write(usage + '\n');
     return;
   }
+  const internal = args.includes('--internal');
+  args = args.filter((arg) => arg !== '--internal');
 
   const config = loadConfig();
   const engine = createDockerodeEngine(resolveDockerOptions(config));
@@ -71,16 +87,24 @@ async function main(): Promise<void> {
 
   try {
     switch (command) {
-      case 'overview':
+      case 'overview': {
+        const environment = await collectEnvironment(engine);
         print({
-          environment: await collectEnvironment(engine),
+          environment: internal ? environment : (redactForShare(environment) as typeof environment),
           securityProfile: config.securityProfile,
-          endpoint: config.endpoint,
+          endpoint: internal ? config.endpoint : redactEndpointForShare(config.endpoint),
         });
         break;
-      case 'list':
-        print(await listContainers(engine, { all: hasOption(args, '--all') }));
+      }
+      case 'list': {
+        const containers = await listContainers(engine, { all: hasOption(args, '--all') });
+        print(
+          internal
+            ? containers
+            : containers.map((container) => redactContainerSummaryForShare(container))
+        );
         break;
+      }
       case 'logs': {
         const valueOptions = new Set(['--tail', '--since', '--max-lines', '--max-bytes']);
         let previousOption = false;
@@ -97,18 +121,20 @@ async function main(): Promise<void> {
         });
         if (!containerId) throw new Error('container-id is required');
         print(
-          await collectContainerLogs(engine, containerId, {
-            tail: Math.min(positiveNumber(option(args, '--tail'), 100), 10000),
-            since: option(args, '--since'),
-            maxLines: Math.min(
-              positiveNumber(option(args, '--max-lines'), config.bounds.maxLogLines),
-              config.bounds.maxLogLines
-            ),
-            maxBytes: Math.min(
-              positiveNumber(option(args, '--max-bytes'), config.bounds.maxLogBytes),
-              config.bounds.maxLogBytes
-            ),
-          })
+          redactForShare(
+            await collectContainerLogs(engine, containerId, {
+              tail: Math.min(positiveNumber(option(args, '--tail'), 100), 10000),
+              since: option(args, '--since'),
+              maxLines: Math.min(
+                positiveNumber(option(args, '--max-lines'), config.bounds.maxLogLines),
+                config.bounds.maxLogLines
+              ),
+              maxBytes: Math.min(
+                positiveNumber(option(args, '--max-bytes'), config.bounds.maxLogBytes),
+                config.bounds.maxLogBytes
+              ),
+            })
+          )
         );
         break;
       }
@@ -164,7 +190,7 @@ async function main(): Promise<void> {
           inspection,
           events
         );
-        print({
+        const report = {
           container_id: inspection.id,
           container_name: inspection.name,
           title: `Incident investigation: ${containerId}`,
@@ -176,17 +202,16 @@ async function main(): Promise<void> {
           findings,
           evidence,
           event_collection: eventCollection,
-        });
+        };
+        print(internal ? report : redactIncidentReportForShare(report, inspection.id));
         break;
       }
-      case 'topology':
-        print(
-          await collectTopology(
-            engine,
-            await listContainers(engine, { all: hasOption(args, '--all') })
-          )
-        );
+      case 'topology': {
+        const containers = await listContainers(engine, { all: hasOption(args, '--all') });
+        const topology = await collectTopology(engine, containers);
+        print(internal ? topology : redactTopologyForShare(topology));
         break;
+      }
       case 'audit': {
         const containers = await listContainers(engine, { all: hasOption(args, '--all') });
         const inspections = [];
@@ -211,12 +236,21 @@ async function main(): Promise<void> {
             : inspections.length === 0
               ? 'unavailable'
               : 'partial';
+        const visibleFindings = internal
+          ? findings
+          : (redactSecurityFindingsForShare(findings) as typeof findings);
+        const visibleSkipped = internal
+          ? skippedContainers
+          : skippedContainers.map((entry) => ({
+              ...entry,
+              container_id: redactContainerId(entry.container_id),
+            }));
         print({
           containers_scanned: inspections.length,
-          containers_skipped: skippedContainers,
+          containers_skipped: visibleSkipped,
           coverage,
-          count: findings.length,
-          findings,
+          count: visibleFindings.length,
+          findings: visibleFindings,
         });
         break;
       }
@@ -230,7 +264,7 @@ async function main(): Promise<void> {
           captured_without_logs: true,
           captured_without_environment_values: true,
         });
-        print(snapshot);
+        print(internal ? snapshot : redactSnapshotForShare(snapshot));
         break;
       }
       case 'diff': {
@@ -240,7 +274,9 @@ async function main(): Promise<void> {
         if (!baseSnapshotId || !comparisonSnapshotId) {
           throw new Error('base-snapshot-id and comparison-snapshot-id are required');
         }
-        const diff = journal.compareSnapshots(baseSnapshotId, comparisonSnapshotId);
+        const diff = internal
+          ? journal.compareSnapshots(baseSnapshotId, comparisonSnapshotId)
+          : journal.compareSnapshots(baseSnapshotId, comparisonSnapshotId, { share: true });
         if (!diff) throw new Error('One or both snapshot IDs were not found');
         print(diff);
         break;
@@ -249,31 +285,32 @@ async function main(): Promise<void> {
         if (!journal) throw new Error('Recording is disabled. Set DOCKCHRONICLE_RECORD_EVENTS=1.');
         const containerId = option(args, '--container-id');
         const limit = positiveNumber(option(args, '--limit'), 200);
-        print({
+        const bundle = {
           exported_at: new Date().toISOString(),
           status: journal.status(),
           events: journal.getEvents(containerId, limit),
           snapshots: journal.listSnapshots(20),
+        };
+        print(internal ? bundle : redactDiagnosticBundleForShare(bundle));
+        break;
+      }
+      case 'recording': {
+        if (journal) {
+          print(internal ? journal.status() : redactRecordingStatusForShare(journal.status()));
+          break;
+        }
+        print({
+          enabled: false,
+          event_count: 0,
+          snapshot_count: 0,
+          gap_count: 0,
+          integrity: 'ok',
+          db_bytes: 0,
+          max_db_bytes: config.storage.maxDbBytes,
+          retention_days: config.storage.retentionDays,
         });
         break;
       }
-      case 'recording':
-        print(
-          journal
-            ? journal.status()
-            : {
-                enabled: false,
-                db_path: config.storage.dbPath,
-                event_count: 0,
-                snapshot_count: 0,
-                gap_count: 0,
-                integrity: 'ok',
-                db_bytes: 0,
-                max_db_bytes: config.storage.maxDbBytes,
-                retention_days: config.storage.retentionDays,
-              }
-        );
-        break;
       case 'delete-recorded':
         if (!journal) throw new Error('Recording is disabled. Set DOCKCHRONICLE_RECORD_EVENTS=1.');
         if (!hasOption(args, '--confirm')) {

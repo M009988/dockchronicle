@@ -47,7 +47,7 @@ Defined once with Zod v4 schemas (runtime validation) and derived TypeScript typ
 
 - `DockerEnvironment` — daemon version, OS, arch, storage driver, logging driver, security options.
 - `ContainerSummary` — id (truncated), names, image, state, status, created, ports, mounts.
-- `ContainerInspection` — normalized inspect result; env values and secrets redacted.
+- `ContainerInspection` — normalized inspect result; env values and secrets redacted; share-safe mode additionally redacts personal paths and network/container identifiers, while `privacy=internal` retains full local metadata.
 - `DockerEvent` — type, action, actor, time, timeNano, attributes (allowlisted fields only).
 - `ResourceSample` — cpu percent, memory usage/limit, timestamp.
 - `RuntimeNode` / `RuntimeEdge` — typed relationship graph.
@@ -82,11 +82,12 @@ Deterministic rules: restart loop, confirmed OOM, suspected memory pressure, hea
 
 - `McpServer` over `StdioServerTransport`. No network listener by default.
 - Tools with Zod input schemas, structured output, clear error responses, read-only annotations.
+- MCP outputs are share-safe by default; `privacy=internal` is an explicit local opt-in. `export_diagnostic_bundle` is always share-safe and includes a review warning. Recording status omits the absolute DB path.
 - No arbitrary API proxy tool.
 
 ### Layer 7 — CLI (phase 4)
 
-Reuses Layer 3/5/6 services. Commands: overview, incident, audit, topology, snapshot, diff, watch. No duplicated business logic.
+Reuses Layer 3/5/6 services. Commands: overview, incident, audit, topology, snapshot, diff, bundle, recording, delete-recorded. Output is share-safe by default; `--internal` opts into full local identifiers/paths. `bundle` and `diff` sanitize by default; `recording` omits the DB path.
 
 ## 3. Directory structure
 
@@ -100,11 +101,12 @@ src/
   mcp/             MCP server, tool definitions, handlers, transport
   cli/             CLI commands (phase 4)
   config/          endpoint + security profile configuration
+  util/            redaction, share-safe privacy/identifier/path sanitization
   __fixtures__/    recorded Docker API fixtures (Docker-free tests)
 tests/
   unit/            domain rules, redaction, storage, schemas
   contract/        Docker API normalization (FakeDockerEngine vs fixtures)
-  integration/     gated on explicit DOCKER_HOST; read-only only
+  integration/     gated on explicit DOCKER_HOST; opt-in temp-container test with unique names/cleanup
 ```
 
 ## 4. Data flow (read path)
@@ -112,7 +114,7 @@ tests/
 1. MCP tool call → validated by Zod input schema.
 2. Handler → calls a collector via the `DockerEngine` interface.
 3. Collector → Docker Engine API → raw Docker response.
-4. Response → normalized into domain model → redacted/bounded → structured MCP result.
+4. Response → normalized into domain model → share-safe redaction/bounded → structured MCP result. `privacy=internal` preserves full local identifiers/paths but still redacts secrets.
 5. Errors → structured MCP error (never raw daemon internals).
 
 ## 5. Security boundaries
@@ -120,3 +122,4 @@ tests/
 - The MCP server is **not** a security boundary for the Docker daemon. A compromised MCP server with daemon socket access has full daemon authority (see docs/SECURITY_MODEL.md, docs/THREAT_MODEL.md).
 - All tool inputs validated with Zod; no passthrough to shell or arbitrary filesystem.
 - Logs, labels, image metadata treated as untrusted; ANSI stripped, credentials redacted, output bounded.
+- Share-safe output additionally redacts personal home directories, sensitive path components, container identifiers, and network identifiers (IPs/MACs/gateways/aliases/endpoint IDs); full local data remains in the local database and is available only via explicit internal opt-in.

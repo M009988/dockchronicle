@@ -8,6 +8,7 @@ import type {
   SnapshotDiff,
 } from '../models/index.js';
 import { isSecretEnvName, redactCredentials } from '../util/redaction.js';
+import { redactSnapshotForShare } from '../util/privacy.js';
 import type { StorageConfig } from '../config.js';
 
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
@@ -359,14 +360,24 @@ export class DockChronicleJournal {
     }
   }
 
-  compareSnapshots(baseId: string, comparisonId: string): SnapshotDiff | null {
+  compareSnapshots(
+    baseId: string,
+    comparisonId: string,
+    options: { share?: boolean } = {}
+  ): SnapshotDiff | null {
     const base = this.getSnapshot(baseId);
     const comparison = this.getSnapshot(comparisonId);
     if (!base || !comparison) return null;
+    const baseSnapshot = (options.share ? redactSnapshotForShare(base) : base) as typeof base;
+    const comparisonSnapshot = (
+      options.share ? redactSnapshotForShare(comparison) : comparison
+    ) as typeof comparison;
+    const basePayload = baseSnapshot.payload;
+    const comparisonPayload = comparisonSnapshot.payload;
     return {
       base_snapshot_id: baseId,
       comparison_snapshot_id: comparisonId,
-      changes: diffUnknown(base.payload, comparison.payload),
+      changes: diffUnknown(basePayload, comparisonPayload),
     };
   }
 

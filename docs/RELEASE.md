@@ -67,16 +67,17 @@ dockchronicle-cli --help
 ## Preconditions
 
 - CI is green on `main`.
-- `package.json` and `package-lock.json` describe the exact intended release.
-- The npm package version is correct.
+- `package.json`, `package-lock.json`, and `server.json` describe the exact intended release and have matching versions.
+- The npm package version is correct and `server.json` is included in package files.
 - `NPM_TOKEN` is configured as a GitHub Actions secret.
 - The GitHub repository permits trusted publishing or the configured npm automation token.
 - All sample logs and fixtures are free of credentials.
+- No Git history rewrite or force-push is part of the release; see [Git Identity and History](GIT_IDENTITY.md).
 
 ## Publish
 
-1. Update the version in `package.json` and `package-lock.json`.
-2. Run:
+1. Update the version in `package.json`, `package-lock.json`, and `server.json`.
+2. Verify the versions match and run:
 
    ```bash
    npm ci
@@ -87,11 +88,15 @@ dockchronicle-cli --help
    npm run build
    npm audit
    npm run package:check
-````
+   ```
 
 3. Commit and tag the release.
 4. Create a GitHub release.
-5. The `Release` workflow publishes to npm with npm provenance.
+5. The `Release` workflow publishes to npm with npm provenance only after the human-approved release.
+
+## Release approval
+
+Publishing is a separate, human-approved action. Do not trigger or allow the release workflow without explicit approval, and do not publish a package or create a GitHub release as part of ordinary development.
 
 ## Package smoke test
 
@@ -105,3 +110,4 @@ npm view dockchronicle@<version> dist-tags
 ## Rollback
 
 Do not remove an already-published package without an operational and security decision. Publish a patched version, document the affected release, and deprecate only if necessary.
+````

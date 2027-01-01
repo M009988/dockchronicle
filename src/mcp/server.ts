@@ -38,6 +38,19 @@ import {
 } from '../models/index.js';
 import type { LogOutput, ResourceSample, RuntimeTopology } from '../models/index.js';
 import { loadConfig, DockChronicleConfig } from '../config.js';
+import {
+  redactContainerSummaryForShare,
+  redactContainerId,
+  redactDiagnosticBundleForShare,
+  redactEndpointForShare,
+  redactInspectionForShare,
+  redactIncidentReportForShare,
+  redactRecordingStatusForShare,
+  redactSecurityFindingsForShare,
+  redactSnapshotForShare,
+  redactTopologyForShare,
+  redactForShare,
+} from '../util/privacy.js';
 
 export function createMcpServer(
   engine: DockerEngine,
@@ -65,21 +78,22 @@ export function createMcpServer(
     },
     async () => {
       const env = validateEnvironment(await collectEnvironment(engine));
+      const safeEnvironment = redactForShare(env) as typeof env;
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify(
-              { environment: env, security_profile: config.securityProfile },
+              { environment: safeEnvironment, security_profile: config.securityProfile },
               null,
               2
             ),
           },
         ],
         structuredContent: {
-          environment: env,
+          environment: safeEnvironment,
           security_profile: config.securityProfile,
-          endpoint: config.endpoint,
+          endpoint: redactEndpointForShare(config.endpoint),
         },
       };
     }
@@ -97,15 +111,25 @@ export function createMcpServer(
         idempotentHint: true,
         openWorldHint: false,
       },
-      inputSchema: z.object({ all: z.boolean().optional().default(false) }),
+      inputSchema: z.object({
+        all: z.boolean().optional().default(false),
+        privacy: z.enum(['internal', 'share']).optional().default('share'),
+      }),
     },
-    async ({ all }) => {
+    async ({ all, privacy }) => {
       const containers = (await listContainers(engine, { all })).map(validateContainerSummary);
+      const visible =
+        privacy === 'internal'
+          ? containers
+          : containers.map((container) => redactContainerSummaryForShare(container));
       return {
         content: [
-          { type: 'text', text: JSON.stringify({ count: containers.length, containers }, null, 2) },
+          {
+            type: 'text',
+            text: JSON.stringify({ count: visible.length, containers: visible }, null, 2),
+          },
         ],
-        structuredContent: { count: containers.length, containers },
+        structuredContent: { count: visible.length, containers: visible },
       };
     }
   );
@@ -122,14 +146,21 @@ export function createMcpServer(
         idempotentHint: true,
         openWorldHint: false,
       },
-      inputSchema: z.object({ container_id: z.string().min(1) }),
+      inputSchema: z.object({
+        container_id: z.string().min(1),
+        privacy: z.enum(['internal', 'share']).optional().default('share'),
+      }),
     },
-    async ({ container_id }) => {
-      const insp = await inspectContainer(engine, container_id);
-      validateContainerInspection(insp);
+    async ({ container_id, privacy }) => {
+      const inspection = await inspectContainer(engine, container_id);
+      validateContainerInspection(inspection);
+      const visible =
+        privacy === 'internal'
+          ? inspection
+          : (redactInspectionForShare(inspection) as typeof inspection);
       return {
-        content: [{ type: 'text', text: JSON.stringify(insp, null, 2) }],
-        structuredContent: { inspection: insp },
+        content: [{ type: 'text', text: JSON.stringify(visible, null, 2) }],
+        structuredContent: { inspection: visible },
       };
     }
   );
@@ -264,15 +295,20 @@ export function createMcpServer(
         idempotentHint: true,
         openWorldHint: false,
       },
-      inputSchema: z.object({ all: z.boolean().optional().default(false) }),
+      inputSchema: z.object({
+        all: z.boolean().optional().default(false),
+        privacy: z.enum(['internal', 'share']).optional().default('share'),
+      }),
     },
-    async ({ all }) => {
+    async ({ all, privacy }) => {
       const containers = await listContainers(engine, { all });
       const topology: RuntimeTopology = await collectTopology(engine, containers);
       validateRuntimeTopology(topology);
+      const visible =
+        privacy === 'internal' ? topology : (redactTopologyForShare(topology) as RuntimeTopology);
       return {
-        content: [{ type: 'text', text: JSON.stringify(topology, null, 2) }],
-        structuredContent: topology,
+        content: [{ type: 'text', text: JSON.stringify(visible, null, 2) }],
+        structuredContent: visible,
       };
     }
   );
@@ -289,9 +325,12 @@ export function createMcpServer(
         idempotentHint: true,
         openWorldHint: false,
       },
-      inputSchema: z.object({ container_id: z.string().min(1) }),
+      inputSchema: z.object({
+        container_id: z.string().min(1),
+        privacy: z.enum(['internal', 'share']).optional().default('share'),
+      }),
     },
-    async ({ container_id }) => {
+    async ({ container_id, privacy }) => {
       const insp = await inspectContainer(engine, container_id);
       validateContainerInspection(insp);
       const eventCollection = await collectRecentEvents(engine, {
@@ -307,7 +346,6 @@ export function createMcpServer(
           `docker:container:inspect:${insp.id}`,
           {
             inspection_summary: {
-              id: insp.id,
               state: insp.state,
               restart_count: insp.restart_count,
             },
@@ -358,9 +396,13 @@ export function createMcpServer(
         event_collection: eventCollection,
       };
       validateIncidentReport(report);
+      const visible =
+        privacy === 'internal'
+          ? report
+          : (redactIncidentReportForShare(report, insp.id) as typeof report);
       return {
-        content: [{ type: 'text', text: JSON.stringify(report, null, 2) }],
-        structuredContent: report,
+        content: [{ type: 'text', text: JSON.stringify(visible, null, 2) }],
+        structuredContent: visible,
       };
     }
   );
@@ -377,9 +419,12 @@ export function createMcpServer(
         idempotentHint: true,
         openWorldHint: false,
       },
-      inputSchema: z.object({ all: z.boolean().optional().default(false) }),
+      inputSchema: z.object({
+        all: z.boolean().optional().default(false),
+        privacy: z.enum(['internal', 'share']).optional().default('share'),
+      }),
     },
-    async ({ all }) => {
+    async ({ all, privacy }) => {
       const containers = await listContainers(engine, { all });
       const inspections = [];
       const skippedContainers: Array<{ container_id: string; reason: string }> = [];
@@ -398,6 +443,17 @@ export function createMcpServer(
       }
       const findings = auditContainerSecurity(inspections);
       findings.forEach(validateSecurityFinding);
+      const visibleFindings =
+        privacy === 'internal'
+          ? findings
+          : (redactSecurityFindingsForShare(findings) as typeof findings);
+      const visibleSkipped =
+        privacy === 'internal'
+          ? skippedContainers
+          : skippedContainers.map((entry) => ({
+              ...entry,
+              container_id: redactContainerId(entry.container_id),
+            }));
       const coverage =
         skippedContainers.length === 0
           ? 'complete'
@@ -411,10 +467,10 @@ export function createMcpServer(
             text: JSON.stringify(
               {
                 containers_scanned: inspections.length,
-                containers_skipped: skippedContainers,
+                containers_skipped: visibleSkipped,
                 coverage,
-                count: findings.length,
-                findings,
+                count: visibleFindings.length,
+                findings: visibleFindings,
               },
               null,
               2
@@ -423,10 +479,10 @@ export function createMcpServer(
         ],
         structuredContent: {
           containers_scanned: inspections.length,
-          containers_skipped: skippedContainers,
+          containers_skipped: visibleSkipped,
           coverage,
-          count: findings.length,
-          findings,
+          count: visibleFindings.length,
+          findings: visibleFindings,
         },
       };
     }
@@ -465,9 +521,10 @@ export function createMcpServer(
         captured_without_logs: true,
         captured_without_environment_values: true,
       });
+      const publicSnapshot = redactSnapshotForShare(snapshot);
       return {
-        content: [{ type: 'text', text: JSON.stringify(snapshot, null, 2) }],
-        structuredContent: snapshot,
+        content: [{ type: 'text', text: JSON.stringify(publicSnapshot, null, 2) }],
+        structuredContent: publicSnapshot,
       };
     }
   );
@@ -486,9 +543,10 @@ export function createMcpServer(
       inputSchema: z.object({
         base_snapshot_id: z.string().uuid(),
         comparison_snapshot_id: z.string().uuid(),
+        privacy: z.enum(['internal', 'share']).optional().default('share'),
       }),
     },
-    async ({ base_snapshot_id, comparison_snapshot_id }) => {
+    async ({ base_snapshot_id, comparison_snapshot_id, privacy }) => {
       if (!journal) {
         return {
           isError: true,
@@ -497,7 +555,10 @@ export function createMcpServer(
           ],
         };
       }
-      const diff = journal.compareSnapshots(base_snapshot_id, comparison_snapshot_id);
+      const diff =
+        privacy === 'internal'
+          ? journal.compareSnapshots(base_snapshot_id, comparison_snapshot_id)
+          : journal.compareSnapshots(base_snapshot_id, comparison_snapshot_id, { share: true });
       if (!diff) {
         return {
           isError: true,
@@ -543,9 +604,10 @@ export function createMcpServer(
         events: journal.getEvents(container_id, limit),
         snapshots: journal.listSnapshots(20),
       };
+      const safeBundle = redactDiagnosticBundleForShare(bundle);
       return {
-        content: [{ type: 'text', text: JSON.stringify(bundle, null, 2) }],
-        structuredContent: bundle,
+        content: [{ type: 'text', text: JSON.stringify(safeBundle, null, 2) }],
+        structuredContent: safeBundle,
       };
     }
   );
@@ -565,10 +627,9 @@ export function createMcpServer(
     },
     async () => {
       const status = journal
-        ? journal.status()
+        ? redactRecordingStatusForShare(journal.status())
         : {
             enabled: false,
-            db_path: config.storage.dbPath,
             event_count: 0,
             snapshot_count: 0,
             gap_count: 0,

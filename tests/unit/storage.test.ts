@@ -84,6 +84,67 @@ describe('opt-in SQLite journal', () => {
     }
   });
 
+  it('redacts snapshot diffs when sharing but keeps full local diffs', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
+    const journal = createJournal(directory, 1024 * 1024);
+    try {
+      const basePayload = {
+        environment: { server_version: '29.9.2', docker_root_dir: '/var/lib/docker' },
+        containers: [
+          {
+            id: 'a'.repeat(64),
+            short_id: 'aaaaaaaaaaaa',
+            names: ['/api'],
+            image: 'registry.example.com/user:pass@corp/app:tag',
+            ports: [{ private_port: 80, public_port: 8080, type: 'tcp', ip: '203.0.113.5' }],
+            mounts: [
+              { source: '/home/alice/.ssh', destination: '/root/.ssh', mode: 'rw', rw: true },
+            ],
+          },
+        ],
+        topology: {
+          nodes: [
+            { id: 'a'.repeat(64), type: 'container', label: 'aaaaaaaaaaaa' },
+            { id: 'b'.repeat(64), type: 'network', label: 'bridge' },
+          ],
+          edges: [
+            {
+              source: 'a'.repeat(64),
+              target: 'b'.repeat(64),
+              relationship: 'container-member-of-network',
+              observed_via: 'docker:container:inspect',
+            },
+          ],
+          coverage: 'complete',
+          containers_scanned: 1,
+        },
+        captured_without_logs: true,
+        captured_without_environment_values: true,
+      };
+      const comparisonPayload = {
+        ...basePayload,
+        environment: { server_version: '29.9.3', docker_root_dir: '/var/lib/docker' },
+      };
+      const base = journal.captureSnapshot(basePayload);
+      const comparison = journal.captureSnapshot(comparisonPayload);
+      const internalDiff = journal.compareSnapshots(base.snapshot_id, comparison.snapshot_id);
+      const shareDiff = journal.compareSnapshots(base.snapshot_id, comparison.snapshot_id, {
+        share: true,
+      });
+      const internalSerialized = JSON.stringify(internalDiff);
+      const shareSerialized = JSON.stringify(shareDiff);
+      expect(internalSerialized).toContain('/home/alice');
+      expect(shareSerialized).not.toContain('/home/alice');
+      expect(shareSerialized).not.toContain('pass@');
+      expect(shareSerialized).not.toContain('203.0.113.5');
+      expect(shareSerialized).not.toContain('b'.repeat(64));
+      expect(shareSerialized).toContain('29.9.3');
+    } finally {
+      journal.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('records interrupted collections as gaps', () => {
     const directory = mkdtempSync(join(tmpdir(), 'dockchronicle-'));
     const journal = new DockChronicleJournal({

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig, resolveDockerOptions } from '../../src/config.js';
 import { createDockerodeEngine } from '../../src/docker/dockerode.js';
@@ -50,10 +51,12 @@ describe.skipIf(!enabled)('real Docker integration', () => {
     if (images.length === 0) return;
 
     const engine = createDockerodeEngine(options);
-    const container = await docker.createContainer({
+    const container = (await docker.createContainer({
+      name: `dockchronicle-real-docker-${randomUUID()}`,
+      Labels: { 'dockchronicle.integration.test': 'true' },
       Image: 'alpine:latest',
       Cmd: ['sh', '-c', "printf 'first\\n'; printf 'second\\n'"],
-    });
+    })) as Docker.Container;
     try {
       await container.start();
       const output = await engine.containerLogs(container.id, {
@@ -68,7 +71,7 @@ describe.skipIf(!enabled)('real Docker integration', () => {
     } finally {
       await docker
         .getContainer(container.id)
-        .remove({ force: true })
+        .remove({ force: true, v: true })
         .catch(() => {});
       await engine.close();
     }
@@ -80,7 +83,7 @@ describe.skipIf(!enabled)('real Docker integration', () => {
       args: ['dist/mcp/server.js'],
       env: {
         ...process.env,
-        DOCKER_HOST: 'unix:///var/run/docker.sock',
+        DOCKER_HOST: process.env.DOCKER_HOST ?? 'unix:///var/run/docker.sock',
       },
       stderr: 'pipe',
     });
