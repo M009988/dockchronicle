@@ -180,8 +180,6 @@ All CLI output is JSON.
 
 </details>
 
-Until the package is first published to npm, do not use `npm install -g dockchronicle` or `npx dockchronicle`; both currently require a published registry package. The repository release workflow publishes the package after a GitHub Release is published and `NPM_TOKEN` is configured.
-
 ## MCP
 
 Start the STDIO server:
